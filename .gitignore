@@ -22,3 +22,4 @@ Desktop.ini
 # Scratch
 scratch/
 *.local.*
+tests/results.txt
