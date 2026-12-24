@@ -173,12 +173,7 @@ for arg in A_Args {
         ExitApp 0
     }
     if (arg = "--veloapp-uninstall") {
-        ; The uninstaller has already killed the running app, so its windows are still
-        ; hidden and nothing would be left to bring them back.
-        ResolveAppDataPaths()
-        for entry in LiveHiddenEntries()
-            ShowHiddenWindow(entry.hwnd)
-        try DirDelete(APP_DATA_DIR, true)
+        ShowWindowsBeforeUninstall()
         DeleteScheduledTask()
         try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
         try RegDeleteKey(APP_REG_KEY)
@@ -223,6 +218,15 @@ DiagPendingRecoverReason := ""   ; trigger label for the debounced proactive re-
 MsgFilterAllowed := ""           ; TaskbarCreated UIPI-filter result (logged by DiagInit)
 
 Initialize()
+
+ShowWindowsBeforeUninstall() {
+    ; The uninstaller has already killed the running app, so its windows are still hidden and
+    ; nothing would be left to bring them back.
+    ResolveAppDataPaths()
+    for entry in LiveHiddenEntries()
+        ShowHiddenWindow(entry.hwnd)
+    try DirDelete(APP_DATA_DIR, true)
+}
 
 ResolveAppDataPaths() {
     ; Rescue state + log. Falls back to A_AppData if LOCALAPPDATA is empty (rare but
