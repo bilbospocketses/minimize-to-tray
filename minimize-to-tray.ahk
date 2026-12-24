@@ -1670,9 +1670,9 @@ HideAndStash(hwnd) {
     try {
         pid      := WinGetPID("ahk_id " hwnd)
         procPath := ProcessGetPath(pid)
-        appPid   := AppPid(hwnd, pid)
-        procName := ProcessGetName(appPid)
-        appPath  := ProcessGetPath(appPid)
+        ownerPid := AppPid(hwnd, pid)
+        procName := ProcessGetName(ownerPid)
+        appPath  := ProcessGetPath(ownerPid)
     } catch {
         return  ; window died or we cannot see it
     }
