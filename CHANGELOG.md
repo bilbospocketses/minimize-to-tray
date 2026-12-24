@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.35] - 2026-12-24
+
+### Fixed
+- **A failed update no longer closes the app for good.** *Update now* closed the app before downloading, so with no connection, or a failed download, it was simply gone. It now keeps running while the update downloads, exits only when the update is ready to install, and shows a message when the download fails.
+- **The update check no longer freezes the app.** Every check (at startup, every 5 minutes, when About opens) held up hotkeys, tray clicks and every middle-click in Windows until GitHub answered.
+- **You get the version whose notes you read.** If a newer release came out after the notes were shown, its notes are shown before anything is installed. An update check can also no longer install an already downloaded update by itself.
+- **Release notes keep all their characters** in the update dialog (arrows, dashes, accents).
+- **Theme switching.** Opening About twice no longer leaves its text unreadable after a theme switch, the update, exit and rescue dialogs now follow the switch while they are open, and the tooltip of the sun and the moon says what each one does.
+- **Dark mode reaches the parts it was meant to.** Two Windows calls behind it were never found, so menus stayed light in the dark theme.
+- **Running Setup again keeps your settings.** It turned *Run on login* back on and reset the theme.
+- The exit dialog shows the current number of hidden windows when it is opened again, and the app's images in the temp folder are refreshed by every version.
+
+### Changed
+- **Release safety.** The release workflow builds the version named by the tag, and stops when the source says another one. Its default token is read-only.
+- **Build.** `build.ps1` works from a folder with spaces in its path, restores its own tools, reads the changelog as UTF-8 in Windows PowerShell too, and `-SkipHelper` finds the helper of the last full build.
+- **Dependabot.** A grouped actions update is no longer both merged and marked as held. Security updates that are major versions wait for a manual review, which is what already happened.
+- **Docs** corrected where they described something the app or the build does not do.
+
 ## [1.0.34] - 2026-12-24
 
 ### Fixed

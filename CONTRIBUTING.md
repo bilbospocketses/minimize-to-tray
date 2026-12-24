@@ -58,7 +58,7 @@ docs/plans/                 Implementation plans
 - **AHK v2** — embrace Map/Array, prefer `try` over uninitialized-variable hazards, ASCII-only source (em-dashes / smart quotes break some parsers via Win-1252 mangling)
 - **C# 14 / .NET 10** features welcome — pattern matching, records, primary constructors, collection expressions
 - **PowerShell 5.1 compatible** — `build.ps1` runs on stock Windows 10/11 without pwsh 7+. No `&&` / `||` pipeline chain, no ternary, no null-coalescing
-- **No `Console.WriteLine` in the helper** for diagnostic output — stdout is the contract (`check` prints the version string only). Use `Console.Error.WriteLine` for diagnostics
+- **No `Console.WriteLine` in the helper** for diagnostic output — it answers through a result file (format at the top of `updater-helper/Program.cs`). Use `Console.Error.WriteLine` for diagnostics
 
 ## Commit Messages
 

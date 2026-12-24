@@ -46,6 +46,13 @@ T_RunAll() {
         Test_MissingGroupIconIsAddedAgain,
         Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
+        Test_ReopeningAboutKeepsItsThemeControls,
+        Test_ThemeSwitchReachesEveryOpenDialog,
+        Test_ThemePillTooltips,
+        Test_DarkModeFunctionsAreFound,
+        Test_ExitDialogCountIsCurrent,
+        Test_HelperResultIsParsed,
+        Test_UpdateResultOnlyActsWhenAsked,
     ]
     failed := 0
     for fn in tests {
@@ -387,4 +394,65 @@ Test_IconExtractionDoesNotLeak() {
         DllCall("DestroyIcon", "Ptr", h)
     }
     Check(count() - before < 30, "USER objects grew by " (count() - before) " over 60 extractions")
+}
+
+Test_ReopeningAboutKeepsItsThemeControls() {
+    ShowAbout()
+    n := aboutControlRefs.Count
+    ShowAbout()
+    Check(n > 0, "test setup: no controls recorded")
+    Eq(aboutControlRefs.Count, n, "controls the theme switch can reach after opening About twice")
+    CloseAbout()
+}
+Test_ThemeSwitchReachesEveryOpenDialog() {
+    global UpdateVersion := "9.9.9"
+    before := themeState
+    w := Victim("plain", 100, 100, "mtt themed exit")
+    HideAndStash(w[1])
+    ShowUpdateDialog()
+    ConfirmExitFromMenu()
+    ToggleTheme()
+    want := GetThemePalette(themeState).bg
+    Check(themeState != before, "test setup: theme did not change")
+    Eq(updateGui.BackColor, want, "update dialog background")
+    Eq(exitGui.BackColor, want, "exit dialog background")
+    ToggleTheme()
+    CloseUpdateDialog()
+    CloseExitDialog()
+}
+Test_ThemePillTooltips() {
+    other := (themeState = "light") ? "dark" : "light"
+    Check(InStr(ThemeHalfTip(themeState), "(on)"), "active half: " ThemeHalfTip(themeState))
+    Check(InStr(ThemeHalfTip(other), "Switch to " other), "inactive half: " ThemeHalfTip(other))
+}
+Test_DarkModeFunctionsAreFound() {
+    Check(UxthemeOrdinal(135), "SetPreferredAppMode not found")
+    Check(UxthemeOrdinal(133), "AllowDarkModeForWindow not found")
+}
+Test_ExitDialogCountIsCurrent() {
+    w := Victim("plain", 100, 100, "mtt count 1", "mtt count 2")
+    HideAndStash(w[1])
+    ConfirmExitFromMenu()
+    HideAndStash(w[2])
+    ConfirmExitFromMenu()
+    Check(InStr(exitGui.txtCount.Text, "2 app windows"), "text: " exitGui.txtCount.Text)
+    CloseExitDialog()
+}
+Test_HelperResultIsParsed() {
+    r := ParseHelperResult("ok`n1.2.3`n### Fixed`n- a " Chr(0x2192) " b`n")
+    Eq(r.status, "ok", "status")
+    Eq(r.version, "1.2.3", "version")
+    Eq(r.text, "### Fixed`n- a " Chr(0x2192) " b", "text")
+    Eq(ParseHelperResult("none`n`n").status, "none", "status without a release")
+    Eq(ParseHelperResult("").status, "error", "status of a helper that died")
+}
+Test_UpdateResultOnlyActsWhenAsked() {
+    ; "ok" with Update now not pressed must not restart the app (it would end this test run).
+    global UpdateVersion := "9.9.9"
+    done := { status: "ok", version: "9.9.9", text: "" }
+    OnUpdateDownloaded(done)
+    ShowUpdateDialog()
+    OnUpdateDownloaded(done)
+    Check(IsObject(updateGui), "the reopened dialog was closed")
+    CloseUpdateDialog()
 }

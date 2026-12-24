@@ -1,18 +1,27 @@
 // updater-helper: Velopack update bridge for the AHK-based minimize-to-tray app.
 //
 // CLI:
-//   updater-helper.exe check    -> prints "<version>" on stdout if an update is available, else nothing.
-//                                  Always exits 0 (a non-zero exit would surface to the AHK script as a "broken
-//                                  helper", which is worse UX than "no update detected").
-//   updater-helper.exe update   -> downloads + applies + restarts the parent app. Does not return on success
-//                                  (ApplyUpdatesAndRestart relaunches the main exe and exits this helper).
-//                                  Exits 1 on failure with error info on stderr.
+//   updater-helper.exe check <result-file>
+//       Is there a newer release?
+//   updater-helper.exe download <result-file> <version>
+//       Download <version>, the release the user was shown. The app keeps running meanwhile.
+//   updater-helper.exe apply <app-pid>
+//       Wait for the app to exit, install the downloaded release and restart the app. When that
+//       cannot even be started, start the app again as it was.
 //
-// The AHK script (minimize-to-tray.ahk) invokes this via WScript.Shell.Exec on startup ("check"),
-// and on user-click of the pulsing blue dot in the About dialog ("update").
+// check and download answer in <result-file> (UTF-8, put in place whole just before exiting):
+//   line 1   ok     check: a newer release exists; download: it is ready to apply
+//            none   there is no newer release
+//            newer  download: a release newer than <version> came out; nothing was downloaded
+//            error  see the message
+//   line 2   the version (ok, newer)
+//   line 3.. the release notes (ok, newer) or the message (error)
+//
+// A file rather than stdout: the app can poll for it instead of blocking on a pipe, and stdout of
+// a process with no console is written in the ANSI code page, which loses characters.
 
-using System;
-using System.Threading.Tasks;
+using System.Diagnostics;
+using System.Text;
 using Velopack;
 using Velopack.Sources;
 
@@ -21,80 +30,133 @@ namespace MinimizeToTray.UpdaterHelper;
 internal static class Program
 {
     private const string RepoUrl = "https://github.com/bilbospocketses/minimize-to-tray";
+    private const string MainExe = "minimize-to-tray.exe";
+
+    // No answer from GitHub for this long counts as offline.
+    private static readonly TimeSpan CheckLimit = TimeSpan.FromMinutes(2);
+
+    // A download is given up only when it makes no progress for this long, however slow it is.
+    private static readonly TimeSpan DownloadStallLimit = TimeSpan.FromMinutes(2);
 
     private static async Task<int> Main(string[] args)
     {
-        // Required Velopack initialization hook. Processes any Velopack lifecycle args
-        // (e.g. install/uninstall/firstrun) and returns immediately when none are present.
-        VelopackApp.Build().Run();
+        // Required Velopack initialization hook. By default it would also install any release that
+        // is already downloaded, so a plain check could close and replace the running app.
+        VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
 
-        if (args.Length == 0)
+        return args switch
         {
-            Console.Error.WriteLine("Usage: updater-helper.exe <check|update>");
-            return 2;
-        }
-
-        var source = new GithubSource(RepoUrl, accessToken: null, prerelease: false);
-        var manager = new UpdateManager(source);
-
-        return args[0].ToLowerInvariant() switch
-        {
-            "check"  => await DoCheckAsync(manager),
-            "update" => await DoUpdateAsync(manager),
-            _        => UnknownCommand(args[0]),
+            ["check", var resultFile]                 => await CheckAsync(resultFile),
+            ["download", var resultFile, var version] => await DownloadAsync(resultFile, version),
+            ["apply", var pid] when int.TryParse(pid, out var appPid) => await ApplyAsync(appPid),
+            _ => Usage(),
         };
     }
 
-    private static async Task<int> DoCheckAsync(UpdateManager manager)
+    private static UpdateManager CreateManager() =>
+        new(new GithubSource(RepoUrl, accessToken: null, prerelease: false));
+
+    private static async Task<int> CheckAsync(string resultFile)
     {
         try
         {
-            var info = await manager.CheckForUpdatesAsync();
-            if (info is not null)
-            {
-                // Contract with minimize-to-tray.ahk CheckForUpdateAsync:
-                //   line 1   = the new version (trimmed + compared to APP_VERSION)
-                //   line 2.. = the release notes (NotesMarkdown), shown raw in the update dialog
-                Console.WriteLine(info.TargetFullRelease.Version);
-                Console.WriteLine(info.TargetFullRelease.NotesMarkdown ?? "");
-            }
+            var info = await CreateManager().CheckForUpdatesAsync().WaitAsync(CheckLimit);
+            WriteRelease(resultFile, info is null ? "none" : "ok", info);
             return 0;
         }
         catch (Exception ex)
         {
-            // Don't surface as a script-visible error - the user just sees "no update detected".
-            // Diagnostics go to stderr for log scraping if needed.
-            Console.Error.WriteLine($"check failed: {ex.Message}");
-            return 0;
+            return WriteError(resultFile, ex);
         }
     }
 
-    private static async Task<int> DoUpdateAsync(UpdateManager manager)
+    private static async Task<int> DownloadAsync(string resultFile, string version)
     {
         try
         {
-            var info = await manager.CheckForUpdatesAsync();
-            if (info is null)
+            var manager = CreateManager();
+            var info = await manager.CheckForUpdatesAsync().WaitAsync(CheckLimit);
+            if (info is null || info.TargetFullRelease.Version.ToString() != version)
             {
-                Console.Error.WriteLine("update: no newer release found");
+                WriteRelease(resultFile, info is null ? "none" : "newer", info);
                 return 0;
             }
-            await manager.DownloadUpdatesAsync(info);
-            manager.ApplyUpdatesAndRestart(info);
-            // Unreachable: ApplyUpdatesAndRestart replaces our process.
+
+            using var stalled = new CancellationTokenSource(DownloadStallLimit);
+            try
+            {
+                await manager.DownloadUpdatesAsync(info, _ => stalled.CancelAfter(DownloadStallLimit), stalled.Token);
+            }
+            catch (OperationCanceledException) when (stalled.IsCancellationRequested)
+            {
+                throw new TimeoutException("The download stopped making progress.");
+            }
+            WriteRelease(resultFile, "ok", info);
             return 0;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"update failed: {ex.Message}");
+            return WriteError(resultFile, ex);
+        }
+    }
+
+    private static async Task<int> ApplyAsync(int appPid)
+    {
+        try
+        {
+            // The app restores its hidden windows as it exits. Velopack ends whatever still runs
+            // from the install folder, so let the app finish first.
+            await WaitForExitAsync(appPid);
+            var manager = CreateManager();
+            var release = manager.UpdatePendingRestart
+                ?? throw new InvalidOperationException("no downloaded release to apply");
+            manager.ApplyUpdatesAndRestart(release);
+            return 0;   // not reached: ApplyUpdatesAndRestart ends this process
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"apply failed: {ex.Message}");
+            Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, MainExe)) { UseShellExecute = true });
             return 1;
         }
     }
 
-    private static int UnknownCommand(string cmd)
+    private static async Task WaitForExitAsync(int pid)
     {
-        Console.Error.WriteLine($"Unknown command: {cmd}");
-        Console.Error.WriteLine("Usage: updater-helper.exe <check|update>");
+        try
+        {
+            using var app = Process.GetProcessById(pid);
+            await app.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (ArgumentException)
+        {
+            // already gone
+        }
+        catch (TimeoutException)
+        {
+            // Stuck on exit: Velopack ends it, and the next start rescues its hidden windows.
+        }
+    }
+
+    private static void WriteRelease(string resultFile, string status, UpdateInfo? info) =>
+        WriteResult(resultFile, status, info?.TargetFullRelease.Version.ToString() ?? "", info?.TargetFullRelease.NotesMarkdown ?? "");
+
+    private static int WriteError(string resultFile, Exception ex)
+    {
+        WriteResult(resultFile, "error", "", ex.Message);
+        return 1;
+    }
+
+    private static void WriteResult(string resultFile, string status, string version, string text)
+    {
+        var temp = resultFile + ".tmp";
+        File.WriteAllText(temp, $"{status}\n{version}\n{text}", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.Move(temp, resultFile, overwrite: true);
+    }
+
+    private static int Usage()
+    {
+        Console.Error.WriteLine("Usage: updater-helper.exe check <result-file> | download <result-file> <version> | apply <app-pid>");
         return 2;
     }
 }
