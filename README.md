@@ -21,7 +21,7 @@ Windows doesn't ship with minimize-to-tray. The existing utilities in this space
 Two options from the [latest release](https://github.com/bilbospocketses/minimize-to-tray/releases/latest):
 
 - **`minimize-to-tray-win-Setup.exe`** (recommended) — Velopack installer. Per-user install to `%LocalAppData%\minimize-to-tray\`, adds Start Menu + Desktop shortcuts, registers in Add/Remove Programs, and wires up the in-app auto-update path. No UAC prompt. On first install the About dialog pops once so you can opt out of the **Run on login** default (which is ON for fresh installs).
-- **`minimize-to-tray-win-Portable.zip`** — extract anywhere and run `minimize-to-tray.exe`. No install, no shortcuts, no Add/Remove entry. Manual updates only (the in-app update flow needs the Velopack folder layout the installer creates).
+- **`minimize-to-tray-win-Portable.zip`** — extract anywhere and run `minimize-to-tray.exe`. No install, no shortcuts, no Add/Remove entry. It checks for updates and updates itself in place like the installed app, so keep it in a folder you can write to.
 
 The AutoHotkey runtime is bundled into the executable either way — there's nothing to install separately on the target machine.
 
