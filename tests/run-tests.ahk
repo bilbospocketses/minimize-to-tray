@@ -1,4 +1,5 @@
 #Requires AutoHotkey v2.0
+#Warn All, StdOut
 ; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse and open windows,
 ; so run them on a machine (or VM) nobody is using:
 ;
