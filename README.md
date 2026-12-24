@@ -101,6 +101,8 @@ Releases are unsigned today. SmartScreen surfaces a warning on first run — cli
 
 If `Win+Shift+Z` or middle-click consistently fails to minimize certain windows, those apps may be running elevated (as Administrator). Windows prevents a non-elevated process from interacting with elevated windows.
 
+The app shows a notification when Windows refuses to hide or show a window; a window it may not show stays in the tray until it can.
+
 **Fix:** enable **Run as Administrator** in the About dialog or tray right-click menu. The app will relaunch with a UAC prompt and persist the preference for future logins.
 
 ### A window stays visible after `Win+Shift+Z` or middle-click
@@ -155,6 +157,7 @@ dotnet-tools.json       Project-pinned vpk (Velopack CLI)
 assets/                 App icon (.ico, .png) + source materials
 dependencies/           Vendored build-time binaries (AHK runtime + Ahk2Exe)
 .github/                Dependabot config + CI / Scorecard workflows
+tests/                  Regression tests (Windows only; see tests/run-tests.ahk)
 docs/specs/             Design specs
 docs/plans/             Implementation plans
 ```

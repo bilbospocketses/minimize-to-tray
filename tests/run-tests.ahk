@@ -39,7 +39,12 @@ T_RunAll() {
         Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile,
         Test_ExitRestoresWindowsWaitingInRescueDialog,
         Test_ExitKeepsRecordOfWindowsItCouldNotShow,
+        Test_LeaveHiddenShowsWindowsThatCannotBeRecorded,
         Test_StateFileRoundTripsAwkwardTitles,
+        Test_StateFileOfOlderVersionIsRead,
+        Test_FailedStateReadDoesNotDropRecords,
+        Test_MissingGroupIconIsAddedAgain,
+        Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
     ]
     failed := 0
@@ -82,7 +87,7 @@ Eq(actual, expected, what) => Check(actual == expected, what ": expected <" expe
 Visible(hwnd) => DllCall("IsWindowVisible", "Ptr", hwnd) ? 1 : 0
 T_Setup() {
     Groups.Clear()
-    HiddenState_Clear()
+    HiddenState_Save([])
 }
 T_Teardown() {
     global T_Pids
@@ -305,6 +310,21 @@ Test_ExitKeepsRecordOfWindowsItCouldNotShow() {
     Eq(Visible(w[1]), 0, "test setup: still hidden")
     Check(SavedHwnds().Has(w[1]), "a window that is still hidden lost its record")
 }
+Test_LeaveHiddenShowsWindowsThatCannotBeRecorded() {
+    global HIDDEN_STATE_FILE, cleanupRestoreOnExit
+    w := Victim("plain", 100, 100, "mtt leave hidden")
+    HideAndStash(w[1])
+    file := HIDDEN_STATE_FILE
+    cleanupRestoreOnExit := false
+    T_Exit()
+    Eq(Visible(w[1]), 0, "visible after Leave Hidden with a good state file")
+    HIDDEN_STATE_FILE := T_SANDBOX "\no such folder\hidden.json"
+    RegisterTrayGroup(w[1], "again.exe", A_AhkPath)
+    T_Exit()
+    HIDDEN_STATE_FILE := file
+    cleanupRestoreOnExit := true
+    Eq(Visible(w[1]), 1, "visible after Leave Hidden with nowhere to record it")
+}
 T_Exit() {
     ; Cleanup() is the OnExit handler. Keep the destroy hook: later tests need it.
     global hWinEventHook
@@ -315,13 +335,45 @@ T_Exit() {
 Test_StateFileRoundTripsAwkwardTitles() {
     titles := ['[3] "quoted" {x} \path\', "tab`tand`nnewline", Chr(0x4F60) Chr(0x597D) " \n", '","pid":99,"x":"']
     for i, t in titles
-        HiddenState_Append(1000 + i, 7, "app.exe", "C:\a b\app.exe", t)
+        HiddenState_Append({ hwnd: 1000 + i, pid: 7, procName: "app.exe", procPath: "C:\a b\app.exe", appPath: "C:\a b\app.exe", title: t })
     back := HiddenState_Read()
     Eq(back.Length, titles.Length, "entries")
     for i, e in back {
         Eq(e.title, titles[i], "title " i)
         Eq(e.pid, 7, "pid " i)
     }
+}
+Test_StateFileOfOlderVersionIsRead() {
+    e := JsonDecodeHiddenState('{"version":1,"windows":[{"hwnd":5,"pid":6,"procName":"a.exe","procPath":"C:\\a.exe","title":"t","hiddenAt":"2026-01-01T00:00:00Z"}]}')
+    Eq(e.Length, 1, "entries")
+    Eq(e[1].appPath, "C:\a.exe", "appPath")
+}
+Test_FailedStateReadDoesNotDropRecords() {
+    w := Victim("plain", 100, 100, "mtt first", "mtt second")
+    HideAndStash(w[1])
+    FileDelete(HIDDEN_STATE_FILE)
+    HideAndStash(w[2])
+    Eq(SavedHwnds().Count, 2, "windows in the state file")
+}
+Test_MissingGroupIconIsAddedAgain() {
+    w := Victim("plain", 100, 100, "mtt icon lost")
+    HideAndStash(w[1])
+    uid := Only().trayUid
+    Check(DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon present")
+    ShellNotifyDelete(uid)
+    Check(!DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon gone")
+    DiagHeartbeat()
+    Check(DiagProbeIconExists(scriptGuiHwnd, uid), "icon still missing after a heartbeat")
+}
+Test_DiagLogIsCapped() {
+    line := Format("{:1000}", "x") "`n", big := ""
+    Loop 1100
+        big .= line
+    try FileDelete(DIAG_LOG_FILE)
+    FileAppend(big, DIAG_LOG_FILE, "UTF-8")
+    DiagLog("after the cap")
+    Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
+    Check(FileExist(StrReplace(DIAG_LOG_FILE, ".log", ".prev.log")), "previous log not kept")
 }
 Test_IconExtractionDoesNotLeak() {
     count := () => DllCall("GetGuiResources", "Ptr", DllCall("GetCurrentProcess", "Ptr"), "UInt", 1, "UInt")

@@ -7,8 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.34] - 2026-12-24
+
+### Fixed
+- **Middle-click on a title bar now works wherever the window is.** The check for "is the cursor on a title bar" used a position relative to the active window instead of the screen, so it only worked when the two happened to line up. It could also miss a title bar completely, or take a click inside a window for one.
+- **Windows can no longer be lost while hidden.** In each of these cases a hidden window ended up with no tray icon and no record to bring it back:
+  - exiting, or starting the app again, while the *Restore hidden windows* dialog was still open;
+  - restoring a window Windows does not let the app show (an elevated window, after *Run as Administrator* was turned off). It now stays in the tray, and a notification says why;
+  - hiding another window of the same app while *Restore All* was running;
+  - uninstalling with windows in the tray. The uninstaller now shows them first;
+  - *Leave Hidden* when the record of hidden windows could not be written. Those windows are now shown instead.
+- **The desktop, the taskbar and the app's own dialogs can no longer be minimized to the tray** with `Win+Shift+Z` or middle-click.
+- **The tray menu lists every window.** Windows with the same title shared one entry, so only one could be picked. An `&` in a title is now shown.
+- **A window is counted once**, also when its app showed it again by itself before it was minimized a second time. Windows that close while the rescue dialog is open no longer leave a dead tray entry.
+- **A window that refuses to hide no longer gets a tray icon.** A notification explains it instead.
+- **Restore All no longer stops with an error** when a window closes while it runs.
+- **Starting or uninstalling the app while it runs as administrator works.** Windows blocked the request to close the running copy, which ended in a "Could not close the previous instance" prompt.
+- **Run on login shows what is really set.** The checkbox changed even when Windows refused the change. A login task that points at a copy of the app that was moved or replaced is now repaired at startup.
+- **No endless restarts** when *Run as Administrator* is on and Windows does not grant elevation.
+- **A per-app tray icon that Windows dropped comes back** within 30 seconds, not only when the app's own icon was lost too.
+- **`tray-diag.log` is capped** at 1 MB plus one older file. It grew by about 50 MB a year.
+- `Win+Shift+Z` with no active window no longer shows an error, and each new per-app tray icon no longer leaks an icon handle.
+
 ### Changed
+- **Microsoft Store apps get a tray icon each.** They were all grouped under `ApplicationFrameHost.exe`, so *Close All* for one closed the others too.
 - **Docs: where the version comes from.** README's build section and `build.ps1`'s `-Version` help now say that `$Version` in `build.ps1` and `APP_VERSION` in `minimize-to-tray.ahk` must match, and that the build stops when they do not. README still suggested `.\build.ps1 -Version '1.0.X'` to stamp any version, which 1.0.33's version check refuses unless `APP_VERSION` matches.
+
+### Added
+- Regression tests for the window and tray core (`tests/run-tests.ahk`).
 
 ## [1.0.33] - 2026-11-21
 

@@ -60,7 +60,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.33"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.34"       ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -124,6 +124,7 @@ global APP_DATA_DIR        := ""
 global HIDDEN_STATE_FILE   := ""
 global HIDDEN_STATE_TMP    := ""
 global RESCUE_LOG_FILE     := ""
+global hiddenRecords       := ""   ; Array of hidden-window records once loaded (HiddenState_Records)
 global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 
 ; v1.0.7 exit flow: default-true so any non-user-initiated exit (logoff, shutdown,
@@ -269,6 +270,12 @@ Initialize() {
         MsgFilterAllowed := "main=" (okMain ? 1 : 0) " stub=" (okStub ? 1 : 0)
     }
 
+    ; Let a normal (non-elevated) instance close this one when it runs elevated. AutoHotkey's
+    ; #SingleInstance asks the old instance to exit with WM_COMMNOTIFY (0x0044), which UIPI
+    ; would drop: starting the app again, or uninstalling it, then stops at a "Could not close
+    ; the previous instance" prompt and the elevated copy keeps running.
+    DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", A_ScriptHwnd, "UInt", 0x0044, "UInt", 1, "Ptr", 0, "Int")  ; MSGFLT_ALLOW
+
     ; Hide a NAMED window on request (MTT_HIDE_HWND_NAME, wParam = the hwnd). The hotkey hides
     ; the window that is active when its handler RUNS, so a press deferred behind the Critical
     ; heartbeat can hide the wrong window (the window opened in the meantime); a named request
@@ -346,10 +353,8 @@ Initialize() {
     if (A_IsCompiled) {
         try {
             val := RegRead(RUN_REG_KEY, RUN_REG_VALUE)
-            if (val != "") {
-                CreateOrUpdateScheduledTask(0)
+            if (val != "" && CreateOrUpdateScheduledTask(0))
                 try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
-            }
         }
     }
 
@@ -370,8 +375,12 @@ Initialize() {
             ExitApp
         }
     }
-    if (runAsAdminState && A_IsAdmin && A_IsCompiled && IsRunOnLoginEnabled())
-        CreateOrUpdateScheduledTask(1)
+    if (A_IsCompiled && IsRunOnLoginEnabled()) {
+        ; Raise the task to elevated once we are, and repoint a task that starts another copy
+        ; (a portable build that was moved or replaced).
+        if ((runAsAdminState && A_IsAdmin) || !ScheduledTaskStartsThisExe())
+            CreateOrUpdateScheduledTask(runAsAdminState)
+    }
 
     ; Seed theme state. Compiled installs are seeded by --veloapp-install; existing
     ; pre-v1.0.3 users get a one-time seed from the Windows Apps theme on first run.
@@ -668,6 +677,18 @@ DeleteScheduledTask() {
         root := svc.GetFolder("\")
         root.DeleteTask(SCHED_TASK_NAME, 0)
     }
+}
+
+ScheduledTaskStartsThisExe() {
+    ; False only when the task was read and names another path.
+    global SCHED_TASK_NAME
+    try {
+        svc := ComObject("Schedule.Service")
+        svc.Connect()
+        action := svc.GetFolder("\").GetTask(SCHED_TASK_NAME).Definition.Actions.Item[1]
+        return InStr(action.Arguments, '"' A_ScriptFullPath '"') > 0
+    }
+    return true
 }
 
 IsScheduledTaskPresent() {
@@ -1648,8 +1669,10 @@ HideAndStash(hwnd) {
     }
     try {
         pid      := WinGetPID("ahk_id " hwnd)
-        procName := ProcessGetName(pid)
-        exePath  := ProcessGetPath(pid)
+        procPath := ProcessGetPath(pid)
+        appPid   := AppPid(hwnd, pid)
+        procName := ProcessGetName(appPid)
+        appPath  := ProcessGetPath(appPid)
     } catch {
         return  ; window died or we cannot see it
     }
@@ -1657,12 +1680,13 @@ HideAndStash(hwnd) {
     try title := WinGetTitle("ahk_id " hwnd)
 
     ; Register in tray group system (creates group + icon if first window of this type)
-    if (!RegisterTrayGroup(hwnd, pid, procName, exePath))
+    if (!RegisterTrayGroup(hwnd, procName, appPath))
         return  ; ShellNotifyAdd failed twice, error already shown
 
     ; Persist the hide BEFORE hiding, so a crash at any point leaves a record the next
     ; session can rescue the window from (it ignores records of windows still visible).
-    HiddenState_Append(hwnd, pid, procName, exePath, title)
+    HiddenState_Append({ hwnd: hwnd, pid: pid, procName: procName, procPath: procPath
+                       , appPath: appPath, title: title })
 
     try WinHide("ahk_id " hwnd)
     if (DllCall("IsWindow", "Ptr", hwnd) && DllCall("IsWindowVisible", "Ptr", hwnd)) {
@@ -1674,6 +1698,18 @@ HideAndStash(hwnd) {
     if (!DllCall("IsWindow", "Ptr", hwnd))
         UntrackWindow(hwnd)     ; closed while being hidden
     UpdateGroupTooltip(procName)
+}
+
+AppPid(hwnd, pid) {
+    ; The process a window belongs to as far as the user is concerned. Every Store app's frame
+    ; window belongs to ApplicationFrameHost.exe; the app itself owns the CoreWindow inside.
+    if (WinGetClass("ahk_id " hwnd) != "ApplicationFrameWindow")
+        return pid
+    core := DllCall("FindWindowExW", "Ptr", hwnd, "Ptr", 0, "Str", "Windows.UI.Core.CoreWindow", "Ptr", 0, "Ptr")
+    corePid := 0
+    if (core)
+        DllCall("GetWindowThreadProcessId", "Ptr", core, "UInt*", &corePid)
+    return corePid ? corePid : pid
 }
 
 ShowHiddenWindow(hwnd) {
@@ -1727,7 +1763,7 @@ RestoreWindow(procName, hwnd) {
     return true
 }
 
-RegisterTrayGroup(hwnd, pid, procName, exePath) {
+RegisterTrayGroup(hwnd, procName, exePath) {
     ; Shared private helper used by HideAndStash and StashAlreadyHidden.
     ; Adds hwnd to the procName group (creating + registering tray icon if needed).
     ; Returns true on success, false if Shell_NotifyIcon registration failed.
@@ -1772,20 +1808,21 @@ RegisterTrayGroup(hwnd, pid, procName, exePath) {
     return ok
 }
 
-StashAlreadyHidden(hwnd, pid, procName, exePath) {
+StashAlreadyHidden(entry) {
     ; Rescue path: window is already hidden from a previous session. We just
     ; need to re-register it in Groups + tray. The hidden.json entry was
     ; written by the previous session and stays in place.
+    hwnd := entry.hwnd
     if (!DllCall("IsWindow", "Ptr", hwnd) || DllCall("IsWindowVisible", "Ptr", hwnd)) {
         HiddenState_Remove(hwnd)    ; closed, or shown by its app, while the dialog was open
         return
     }
-    if (!RegisterTrayGroup(hwnd, pid, procName, exePath)) {
+    if (!RegisterTrayGroup(hwnd, entry.procName, entry.appPath)) {
         if (ShowHiddenWindow(hwnd))     ; no icon to restore it from, so show it
             HiddenState_Remove(hwnd)
         return
     }
-    UpdateGroupTooltip(procName)
+    UpdateGroupTooltip(entry.procName)
 }
 
 UpdateGroupTooltip(procName) {
@@ -2082,7 +2119,13 @@ DiagInit() {
 }
 
 DiagLog(msg) {
+    ; The heartbeat adds a line every 30 s, so keep the log to one 1 MB file plus the one
+    ; before it.
     global DIAG_LOG_FILE
+    try {
+        if (FileExist(DIAG_LOG_FILE) && FileGetSize(DIAG_LOG_FILE) > 1048576)
+            FileMove(DIAG_LOG_FILE, StrReplace(DIAG_LOG_FILE, ".log", ".prev.log"), true)
+    }
     try FileAppend(FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss") "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
 }
 
@@ -2139,8 +2182,15 @@ DiagHeartbeat() {
     present := 0
     for procName, group in Groups {
         total += 1
-        if (DiagProbeIconExists(scriptGuiHwnd, group.trayUid))
+        if (DiagProbeIconExists(scriptGuiHwnd, group.trayUid)) {
             present += 1
+        } else {
+            ; The app icon can be fine while this one is gone, and it is the only way back to
+            ; its windows.
+            added := ShellNotifyAdd(group.trayUid, group.hIcon, procName)
+            UpdateGroupTooltip(procName)
+            DiagLog("per-app icon missing, re-added (" (added ? "ok" : "failed") "): " procName)
+        }
     }
     DiagLog("HB ahkIcon=" (ahk ? "present" : "ABSENT") " perApp=" present "/" total)
 
@@ -2257,7 +2307,9 @@ Cleanup(reason, code) {
     ; for non-user-initiated exits like logoff, shutdown, Velopack update).
     ; Critical: another thread must not hide or untrack a window halfway through.
     Critical("On")
-    if (cleanupRestoreOnExit) {
+    SetWinDelay(-1)     ; no 100 ms pause per window: an instance replacing us waits only 2 s
+    if (cleanupRestoreOnExit || !HiddenState_Save(HiddenState_Records())) {
+        ; (Leave Hidden is only honored when the record of what is hidden is on disk.)
         ; Everything still hidden: the tray's windows, and those of an unanswered rescue
         ; dialog. A window that cannot be shown keeps its record for the next launch.
         hidden := []
@@ -2339,6 +2391,7 @@ JsonEncodeHiddenState(windows) {
             .   ',"pid":'         entry.pid
             .   ',"procName":"'   JsonEscapeString(entry.procName) '"'
             .   ',"procPath":"'   JsonEscapeString(entry.procPath) '"'
+            .   ',"appPath":"'    JsonEscapeString(entry.appPath)  '"'
             .   ',"title":"'      JsonEscapeString(entry.title)    '"'
             .   ',"hiddenAt":"'   JsonEscapeString(entry.hiddenAt) '"}'
         parts.Push(obj)
@@ -2437,7 +2490,7 @@ JsonDecodeHiddenState(text) {
 
 ParseHiddenEntry(obj) {
     ; obj is the text of a single { ... } literal. Extract known fields.
-    entry := { hwnd: 0, pid: 0, procName: "", procPath: "", title: "", hiddenAt: "" }
+    entry := { hwnd: 0, pid: 0, procName: "", procPath: "", appPath: "", title: "", hiddenAt: "" }
     ; Integer fields
     if RegExMatch(obj, '"hwnd"\s*:\s*(\d+)', &m)
         entry.hwnd := Integer(m[1])
@@ -2448,6 +2501,10 @@ ParseHiddenEntry(obj) {
         entry.procName := JsonUnescapeString(m[1])
     if RegExMatch(obj, '"procPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
         entry.procPath := JsonUnescapeString(m[1])
+    if RegExMatch(obj, '"appPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+        entry.appPath := JsonUnescapeString(m[1])
+    if (entry.appPath == "")
+        entry.appPath := entry.procPath     ; written by a version before 1.0.34
     if RegExMatch(obj, '"title"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
         entry.title := JsonUnescapeString(m[1])
     if RegExMatch(obj, '"hiddenAt"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
@@ -2459,25 +2516,32 @@ ParseHiddenEntry(obj) {
 
 HiddenState_AtomicWrite(jsonText) {
     ; Write to .tmp then MoveFileExW(MOVEFILE_REPLACE_EXISTING=1). Crash mid-write
-    ; leaves either the old or new file intact, never a partial.
+    ; leaves either the old or new file intact, never a partial. Returns true once the
+    ; file is in place. A virus scanner can hold a new file for a moment, so try again.
     global HIDDEN_STATE_FILE, HIDDEN_STATE_TMP
     if (HIDDEN_STATE_FILE == "")
-        return
-    try {
-        ; Truncate-overwrite the tmp file
-        if FileExist(HIDDEN_STATE_TMP)
-            FileDelete(HIDDEN_STATE_TMP)
-        FileAppend(jsonText, HIDDEN_STATE_TMP, "UTF-8")
-        ok := DllCall("MoveFileExW"
-            , "WStr", HIDDEN_STATE_TMP
-            , "WStr", HIDDEN_STATE_FILE
-            , "UInt", 1                  ; MOVEFILE_REPLACE_EXISTING
-            , "Int")
-        if (!ok)
-            LogRescue("MoveFileExW failed: " A_LastError " (tmp=" HIDDEN_STATE_TMP ", dst=" HIDDEN_STATE_FILE ")")
-    } catch as e {
-        LogRescue("AtomicWrite threw: " e.Message)
+        return false
+    Loop 5 {
+        if (A_Index > 1)
+            Sleep(50)
+        try {
+            ; Truncate-overwrite the tmp file
+            if FileExist(HIDDEN_STATE_TMP)
+                FileDelete(HIDDEN_STATE_TMP)
+            FileAppend(jsonText, HIDDEN_STATE_TMP, "UTF-8")
+            if DllCall("MoveFileExW"
+                , "WStr", HIDDEN_STATE_TMP
+                , "WStr", HIDDEN_STATE_FILE
+                , "UInt", 1                  ; MOVEFILE_REPLACE_EXISTING
+                , "Int")
+                return true
+            problem := "MoveFileExW failed: " A_LastError
+        } catch as e {
+            problem := "AtomicWrite threw: " e.Message
+        }
     }
+    LogRescue(problem " (dst=" HIDDEN_STATE_FILE ")")
+    return false
 }
 
 HiddenState_Read() {
@@ -2493,42 +2557,45 @@ HiddenState_Read() {
     }
 }
 
-HiddenState_Clear() {
-    HiddenState_AtomicWrite('{"version":1,"windows":[]}')
+HiddenState_Save(entries) {
+    ; hiddenRecords is the truth and the file its mirror: a write that fails is made good by
+    ; the next one, and a read that fails can never drop records.
+    global hiddenRecords := entries
+    return HiddenState_AtomicWrite(JsonEncodeHiddenState(entries))
 }
 
-HiddenState_Append(hwnd, pid, procName, procPath, title) {
+HiddenState_Records() {
+    global hiddenRecords
+    if (!IsObject(hiddenRecords))
+        hiddenRecords := HiddenState_Read()
+    return hiddenRecords
+}
+
+HiddenState_Append(entry) {
+    ; entry: hwnd, pid, procName, procPath, appPath, title.
     ; Critical here and in _Remove: read-change-write must not be interrupted by another one.
     prevCritical := Critical("On")
-    entries := HiddenState_Read()
-    ; Defensive: drop any existing entry for this hwnd (shouldn't happen, but cheap to enforce).
     survivors := []
-    for entry in entries {
-        if (entry.hwnd != hwnd)
-            survivors.Push(entry)
+    for old in HiddenState_Records() {
+        if (old.hwnd != entry.hwnd)
+            survivors.Push(old)
     }
-    survivors.Push({
-        hwnd: hwnd,
-        pid: pid,
-        procName: procName,
-        procPath: procPath,
-        title: title,
-        hiddenAt: FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ")
-    })
-    HiddenState_AtomicWrite(JsonEncodeHiddenState(survivors))
+    entry.hiddenAt := FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ")
+    survivors.Push(entry)
+    HiddenState_Save(survivors)
     Critical(prevCritical)
 }
 
 HiddenState_Remove(hwnd) {
     prevCritical := Critical("On")
-    entries := HiddenState_Read()
+    entries := HiddenState_Records()
     survivors := []
     for entry in entries {
         if (entry.hwnd != hwnd)
             survivors.Push(entry)
     }
     if (survivors.Length != entries.Length)
-        HiddenState_AtomicWrite(JsonEncodeHiddenState(survivors))
+        HiddenState_Save(survivors)
     Critical(prevCritical)
 }
 
@@ -2536,7 +2603,7 @@ LiveHiddenEntries() {
     ; The recorded windows that still exist, still belong to the same process and are still
     ; hidden.
     survivors := []
-    for entry in HiddenState_Read() {
+    for entry in HiddenState_Records() {
         ; Window still exists?
         if (!DllCall("IsWindow", "Ptr", entry.hwnd, "Int"))
             continue
@@ -2548,11 +2615,9 @@ LiveHiddenEntries() {
         }
         if (currentPid != entry.pid)
             continue
-        try {
-            currentPath := ProcessGetPath(currentPid)
-        } catch {
-            continue
-        }
+        ; A path we may not read (an elevated process) is no reason to give the window up.
+        currentPath := entry.procPath
+        try currentPath := ProcessGetPath(currentPid)
         if (currentPath != entry.procPath)
             continue
         ; Still hidden? (User may have restored it externally.)
@@ -2569,13 +2634,13 @@ RescueOrphanedWindows() {
     ; Read tracked entries, validate each against current Windows state, prune stale.
     ; If any survivors remain, present the modal rescue dialog. Called once during
     ; Initialize() before tray-icon registration.
-    if (HiddenState_Read().Length == 0)
+    if (HiddenState_Records().Length == 0)
         return
 
     survivors := LiveHiddenEntries()
 
     ; Always rewrite the file so stale entries are pruned even if we show no dialog.
-    HiddenState_AtomicWrite(JsonEncodeHiddenState(survivors))
+    HiddenState_Save(survivors)
 
     if (survivors.Length == 0)
         return
@@ -2785,7 +2850,7 @@ OnRescueRestoreSelected(*) {
             RescueRestore(entry)
         } else {
             ; Unchecked: return to the tray. Entry stays in hidden.json (mirrors in-memory Groups).
-            StashAlreadyHidden(entry.hwnd, entry.pid, entry.procName, entry.procPath)
+            StashAlreadyHidden(entry)
         }
     }
 
@@ -2807,7 +2872,7 @@ RescueRestore(entry) {
         HiddenState_Remove(entry.hwnd)
         return
     }
-    StashAlreadyHidden(entry.hwnd, entry.pid, entry.procName, entry.procPath)
+    StashAlreadyHidden(entry)
     NotifyBlocked(entry.procName, "show")
 }
 
@@ -2818,7 +2883,7 @@ OnRescueCancel(*) {
     global rescueGui
     if (IsObject(rescueGui)) {
         for entry in rescueGui.entries {
-            StashAlreadyHidden(entry.hwnd, entry.pid, entry.procName, entry.procPath)
+            StashAlreadyHidden(entry)
         }
     }
     CloseRescue()
