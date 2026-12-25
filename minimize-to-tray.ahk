@@ -56,6 +56,7 @@ global NID_SIZE := 976
 global Groups           := Map()         ; processName -> { windows: Array, trayUid: Int, hIcon: Int }
 global nextTrayUid      := 1             ; monotonic UID allocator
 global scriptGuiHwnd    := 0             ; hidden recipient hwnd for Shell_NotifyIcon callbacks
+global scriptGui        := 0             ; its Gui: AutoHotkey destroys a hidden one that nothing refers to
 global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
@@ -133,6 +134,10 @@ global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 ; via the tray menu opens a confirmation dialog that may flip this to false.
 global cleanupRestoreOnExit := true
 global exitGui              := 0   ; modal Gui handle for the exit confirmation
+
+; Gives the frozen window behind the one Windows shows in its place (see IsStandIn). Microsoft
+; does not document it, so it can be missing one day; the tests put a name here that does not exist.
+global FROZEN_WINDOW_LOOKUP := "user32\HungWindowFromGhostWindow"
 
 ;==============================================================================
 ; Triggers
@@ -323,12 +328,15 @@ ResolveAppDataPaths() {
 }
 
 Initialize() {
-    global scriptGuiHwnd, winEventCallback, hWinEventHook
+    global scriptGui, scriptGuiHwnd, winEventCallback, hWinEventHook
 
     ; Hidden stub GUI whose hwnd receives Shell_NotifyIcon callback messages.
-    ; Never shown. Owns no visible UI.
+    ; Never shown. Owns no visible UI. No NoActivate here: the last such word wins, and that
+    ; one shows the window. Off the screen it would still get the front, and the keyboard, when
+    ; the last other window goes; from an elevated copy no normal program could then move the
+    ; pointer or press keys.
     scriptGui := Gui("+ToolWindow -Caption", "minimize-to-tray-stub")
-    scriptGui.Show("Hide x-1000 y-1000 w1 h1 NoActivate")
+    scriptGui.Show("Hide x-1000 y-1000 w1 h1")
     scriptGuiHwnd := scriptGui.Hwnd
 
     ; Register handler for tray callback message (WM_TRAYCALLBACK = 0x0401).
@@ -1705,7 +1713,7 @@ MouseOverTitleBar() {
     ; question to its parent. On true, the window to hide is the Last Found Window, which
     ; AutoHotkey hands to the hotkey.
     global HTCAPTION
-    static HTTRANSPARENT := -1, GA_PARENT := 1
+    static HTTRANSPARENT := -1, GA_PARENT := 1, WS_CAPTION := 0xC00000
 
     MouseGetPos(, , &top, &hwnd, 3)     ; 3 = the child window itself, by its handle
     if (!top)
@@ -1715,13 +1723,21 @@ MouseOverTitleBar() {
         answer := HitTest(hwnd, deadline)
         if (answer == "")
             return false
-        if (answer == HTCAPTION)
+        if (answer == HTCAPTION) {
+            ; A child with a complete title bar of its own is a document window inside the program
+            ; (MDI): the click is the program's. The bars above are children without one.
+            if ((DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt") & WS_CAPTION) == WS_CAPTION)
+                return false
             return WinExist("ahk_id " RootOf(top)) != 0
+        }
         if (answer != HTTRANSPARENT)
             break
         hwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", GA_PARENT, "Ptr")
     }
-    if (HitTest(top, deadline) != HTCAPTION)
+    answer := HitTest(top, deadline)
+    if (answer == "")       ; the window Windows shows for a frozen one cannot be asked
+        return IsStandIn(top) && CursorAboveClientArea(top) && WinExist("ahk_id " top) != 0
+    if (answer != HTCAPTION)
         return false
     ; Windows Terminal's top window calls everything a title bar, its text and its tabs too. The
     ; empty part of its tab bar is a child window, and a separate title bar is outside the client area.
@@ -1766,14 +1782,28 @@ HitTest(hwnd, deadline) {
 }
 
 CursorInClientArea(hwnd) {
+    at := CursorFromClientArea(hwnd)
+    return at && at.x >= 0 && at.y >= 0 && at.x < at.width && at.y < at.height
+}
+
+CursorAboveClientArea(hwnd) {
+    ; On the title bar of a window with an ordinary frame and no menu bar, without asking its program.
+    at := CursorFromClientArea(hwnd)
+    return at && at.y < 0 && at.x >= 0 && at.x < at.width
+}
+
+CursorFromClientArea(hwnd) {
+    ; Where the cursor is, counted from the top left corner of the client area, and how large that
+    ; is; 0 when Windows does not say. None of these calls waits for the window's program.
     pt := Buffer(8, 0), area := Buffer(16, 0)
     prev := UseScalingOf(hwnd)
     ok := DllCall("GetCursorPos", "Ptr", pt)
        && DllCall("ScreenToClient", "Ptr", hwnd, "Ptr", pt)
        && DllCall("GetClientRect", "Ptr", hwnd, "Ptr", area)
     RestoreScaling(prev)
-    x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
-    return ok && x >= 0 && y >= 0 && x < NumGet(area, 8, "Int") && y < NumGet(area, 12, "Int")
+    if (!ok)
+        return 0
+    return { x: NumGet(pt, 0, "Int"), y: NumGet(pt, 4, "Int"), width: NumGet(area, 8, "Int"), height: NumGet(area, 12, "Int") }
 }
 
 UseScalingOf(hwnd) {
@@ -1905,12 +1935,19 @@ DumpActiveWindow() {
 ; Core flow
 ;==============================================================================
 HideAndStash(hwnd) {
+    if (standIn := IsStandIn(hwnd, &frozen)) {
+        DiagLog("HIDE hwnd=" hwnd " is what Windows shows for the frozen window hwnd=" frozen)
+        if (frozen)
+            hwnd := frozen
+    }
     refusal := HideRequestRefusal(hwnd)
     if (refusal != "") {
         DiagLog("HIDE refused hwnd=" hwnd ": " refusal)
         return
     }
     try {
+        if (standIn && !frozen)
+            throw Error("Windows does not say which window is frozen")
         pid      := WinGetPID("ahk_id " hwnd)
         procPath := ProcessGetPath(pid)
         ownerPid := AppPid(hwnd, pid)
@@ -1920,7 +1957,7 @@ HideAndStash(hwnd) {
         ; The window is gone, or Windows does not let us look at its program.
         DiagLog("HIDE failed hwnd=" hwnd ": " e.Message)
         if (DllCall("IsWindow", "Ptr", hwnd))
-            NotifyBlocked("another program", "hide")
+            NotifyBlocked(standIn ? "That program" : "another program", "hide", standIn)
         return
     }
     title := ""
@@ -1958,6 +1995,42 @@ HideAndStash(hwnd) {
     if (!DllCall("IsWindow", "Ptr", hwnd))
         UntrackWindow(hwnd)     ; closed while being hidden
     UpdateGroupTooltip(procName)
+}
+
+IsStandIn(hwnd, &frozen := 0) {
+    ; Once a program has been frozen for 5 seconds, Windows covers its window with one of its own:
+    ; the same place and title, class "Ghost", made by dwm.exe. That one gets the focus and the
+    ; clicks. Windows does not let us look at its program. frozen is the window behind it, or 0
+    ; when Windows does not say. A program may call a class of its own "Ghost" too: no frozen
+    ; window is behind that one, and it is not dwm.exe's.
+    global FROZEN_WINDOW_LOOKUP
+    frozen := 0, cls := "", pid := 0
+    try cls := WinGetClass("ahk_id " hwnd)
+    if (cls !== "Ghost")
+        return false
+    try frozen := DllCall(FROZEN_WINDOW_LOOKUP, "Ptr", hwnd, "Ptr")
+    if (frozen)
+        return true
+    DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid)
+    return ListedProcessName(pid) = "dwm.exe"
+}
+
+ListedProcessName(pid) {
+    ; The name in Windows' list of processes. ProcessGetName() has to open the process, which
+    ; Windows refuses for some of its own. "" when it is not there.
+    name := "", entry := Buffer(568, 0)         ; PROCESSENTRY32W (x64)
+    NumPut("UInt", entry.Size, entry)
+    list := DllCall("CreateToolhelp32Snapshot", "UInt", 2, "UInt", 0, "Ptr")    ; TH32CS_SNAPPROCESS
+    if (list == -1)
+        return ""
+    more := DllCall("Process32FirstW", "Ptr", list, "Ptr", entry)
+    while (more && name == "") {
+        if (NumGet(entry, 8, "UInt") == pid)
+            name := StrGet(entry.Ptr + 44)
+        more := DllCall("Process32NextW", "Ptr", list, "Ptr", entry)
+    }
+    DllCall("CloseHandle", "Ptr", list)
+    return name
 }
 
 AppPid(hwnd, pid) {

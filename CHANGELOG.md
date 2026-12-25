@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Middle-click on the empty title bar of File Explorer works.** That part belongs to a window inside the window, which was never asked.
 - **Middle-click hides the window you clicked**, also when the mouse has moved on to another one by the time the click is handled.
 - **Middle-click keeps working after the app was busy.** When a program answers too late about a click several times, Windows can stop asking it, without a word. Middle-click then did nothing until the app was restarted. The app now gives up in time.
-- **A program that does not respond no longer freezes the app.** A click on its tray icon, or `Win+Shift+Z` on its window, held up every hotkey and tray icon until the program responded again. Now a notification says that it is not responding. A hidden window comes back by itself once it does, and a visible one is not hidden.
+- **A program that does not respond no longer freezes the app.** A click on its tray icon, or `Win+Shift+Z` on its window, held up every hotkey and tray icon until the program responded again. Now a notification says that it is not responding. A hidden window comes back by itself once it does, and a visible one is not hidden. The same holds for the window marked "(Not Responding)" that Windows shows in the place of a frozen one after a few seconds, with `Win+Shift+Z` and with middle-click on its title bar.
+- **The app no longer takes the keyboard when the last open window goes.** The window it receives its tray clicks with was meant to be hidden, but was only off the screen, so Windows could put it in front. What you typed then went nowhere. With *Run as Administrator* on, other programs could also not move the mouse or press keys until you clicked something.
 - **Holding `Win+Shift+Z` hides one window.** It went on with the next one for as long as the keys were down.
 - **A very long window title no longer stops the record of hidden windows.** With a title of a few thousand characters the file could be written but not read back, so no window was recorded any more, also after a restart. A file with such a title is read again.
 - **No more "failed twice" message when the tray icon is there.** When Explorer was busy, the icon could appear after the app had been told that it failed. The window then stayed on screen, and the icon did nothing.
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **The diagnostic key is `Ctrl+Alt+Win+Z`, no longer `Shift+Esc`.** `Shift+Esc` belongs to other programs again; it opens the task manager of Chrome and Edge, for example. Holding the new keys writes the clipboard once.
 - **The login task names your account by its ID (SID) instead of its bare name**, so it cannot be taken for another account of the same name on a PC in a company network. A task that is there already is not rewritten: if *Run on login* did not work for you, turn it off and on again once.
+- **The window that takes requests to minimize a named window is hidden now**, as the README always said. `FindWindow` finds it as before; an AutoHotkey script needs `DetectHiddenWindows(true)`.
 - **Docs** say what happens to hidden windows after a crash and after a restart, and no longer promise that `Win+Shift+Z` works in every app.
 
 ## [1.0.37] - 2026-12-25

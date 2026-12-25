@@ -11,11 +11,15 @@
 ;   noshow      can be hidden but refuses to be shown again
 ;   closeothers showing any window again closes all the others in this process
 ;   shell       windows of class WorkerW, like the desktop's
-;   island, frame, frame32, scaffold, nested, inside
-;               windows that answer the question for the title bar as real programs do (see hitTests)
-;   hang        freezes on message 0x8001, for 15 s or until the event "mtt-test-wake-<pid>" is set. The
-;               window's property "mtt-test-frozen" is 1 while it is frozen and 2 after that
-;   click       no windows:clicks the middle mouse button <x> times where the cursor is, and exits
+;   island, frame, frame32, scaffold, nested, inside, document, ghost
+;               windows that answer the question for the title bar as real programs do (see hitTests).
+;               The window's properties "mtt-test-down" and "mtt-test-up" count the middle clicks on
+;               a title bar that reach the program
+;   hang        freezes on message 0x8001, for a minute or until the event "mtt-test-wake-<pid>" is set.
+;               The window's property "mtt-test-frozen" is 1 while it is frozen and 2 after that
+;   click       no windows: clicks the middle mouse button <x> times where the cursor is, and exits. With
+;               1 for <y> it first waits for the event "mtt-test-click", and the file named by <title>
+;               gets three lines of times in ms: waits of 200 ms, the clicks, waits of 200 ms again
 SetWinDelay(-1)
 
 global mode  := A_Args[1]
@@ -33,14 +37,20 @@ global hitTests := Map(
     "frame32",  { cls: "mtt-hit-test", top: 2, child: 0xFFFFFFFF },
     "scaffold", { cls: "mtt-hit-test", top: 1, child: 2 },                      ; File Explorer
     "nested",   { cls: "mtt-hit-test", top: 1, child: 2, onTop: 0xFFFFFFFF },
-    "inside",   { cls: "mtt-hit-test", top: 1, inner: 2 })
+    "inside",   { cls: "mtt-hit-test", top: 1, inner: 2 },
+    "document", { cls: "mtt-hit-test", top: 1, child: 2, childStyle: 0x00C00000 },     ; WS_CAPTION: several documents in one window
+    "ghost",    { cls: "Ghost", top: 2 })       ; a program's own window with the class name of Windows' stand-in for a frozen one
 global hitAnswers := Map()      ; window -> its answer
 
 if (mode = "click") {
-    Loop baseX {
-        DllCall("mouse_event", "UInt", 0x20, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr", 0)     ; MOUSEEVENTF_MIDDLEDOWN
-        DllCall("mouse_event", "UInt", 0x40, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr", 0)     ; MOUSEEVENTF_MIDDLEUP
+    if (baseY) {
+        go := DllCall("CreateEventW", "Ptr", 0, "Int", 1, "Int", 0, "Str", "mtt-test-click", "Ptr")
+        FileAppend(TimesOf(6, Wait200) "`n", A_Args[4])
+        DllCall("WaitForSingleObject", "Ptr", go, "UInt", 60000)
     }
+    times := TimesOf(baseX, MiddleClick)
+    if (baseY)
+        FileAppend(times "`n" TimesOf(6, Wait200) "`n", A_Args[4])
     ExitApp
 }
 if (mode = "nohide" || mode = "noshow")
@@ -69,6 +79,23 @@ Loop A_Args.Length - 3 {
 armed := true
 Persistent()
 
+TimesOf(times, action) {
+    list := ""
+    Loop times {
+        start := A_TickCount
+        action()
+        list .= (A_Index > 1 ? " " : "") . (A_TickCount - start)
+    }
+    return list
+}
+
+MiddleClick() {
+    DllCall("mouse_event", "UInt", 0x20, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr", 0)     ; MOUSEEVENTF_MIDDLEDOWN
+    DllCall("mouse_event", "UInt", 0x40, "UInt", 0, "UInt", 0, "UInt", 0, "Ptr", 0)     ; MOUSEEVENTF_MIDDLEUP
+}
+
+Wait200() => DllCall("Sleep", "UInt", 200)
+
 OnPosChanging(wParam, lParam, msg, hwnd) {
     if (!armed || !wins.Has(hwnd))
         return
@@ -90,7 +117,7 @@ OnShowWindow(wParam, lParam, msg, hwnd) {
 
 OnFreeze(wParam, lParam, msg, hwnd) {
     DllCall("SetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr", 1)
-    DllCall("WaitForSingleObject", "Ptr", wakeEvent, "UInt", 15000)
+    DllCall("WaitForSingleObject", "Ptr", wakeEvent, "UInt", 60000)
     DllCall("SetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr", 2)
     return 0
 }
@@ -115,7 +142,8 @@ MakeHitTestWindow(title, x, y) {
     half := NumGet(area, 8, "Int") // 2, h := NumGet(area, 12, "Int")
     hitAnswers[top] := kind.top
     if (kind.HasProp("child")) {
-        child := NewWindow(kind.cls, "", 0x50000000, half, 0, half, h, top)     ; WS_CHILD | WS_VISIBLE
+        style := 0x50000000 | (kind.HasProp("childStyle") ? kind.childStyle : 0)    ; WS_CHILD | WS_VISIBLE
+        child := NewWindow(kind.cls, "", style, half, 0, half, h, top)
         hitAnswers[child] := kind.child
         if (kind.HasProp("onTop"))
             hitAnswers[NewWindow(kind.cls, "", 0x50000000, 0, 0, half, h, child)] := kind.onTop
@@ -134,6 +162,10 @@ AnswerHitTest(hwnd, msg, wParam, lParam) {
     msg &= 0xFFFFFFFF       ; the upper half of the slot is undefined
     if (msg = 0x0084 && hitAnswers.Has(hwnd))       ; WM_NCHITTEST
         return hitAnswers[hwnd]
+    if (msg = 0x00A7 || msg = 0x00A8) {     ; WM_NCMBUTTONDOWN, WM_NCMBUTTONUP
+        top := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr"), name := (msg = 0x00A7) ? "mtt-test-down" : "mtt-test-up"
+        DllCall("SetPropW", "Ptr", top, "Str", name, "Ptr", DllCall("GetPropW", "Ptr", top, "Str", name, "Ptr") + 1)
+    }
     return DllCall("DefWindowProcW", "Ptr", hwnd, "UInt", msg, "Ptr", wParam, "Ptr", lParam, "Ptr")
 }
 

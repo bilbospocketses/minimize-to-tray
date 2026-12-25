@@ -40,7 +40,7 @@ Two ways to minimize the current window to the system tray:
 - **`Win+Shift+Z`** — minimize the focused window.
 - **Middle-click on a window's title bar** — minimize that window.
 
-Another program can also ask for a **named** window to be minimized: post the registered window message `minimize-to-tray.HideHwnd.v1` (`RegisterWindowMessage`) to the hidden window titled `minimize-to-tray-stub` (class `AutoHotkeyGUI`, process `minimize-to-tray.exe`), with the window's handle in `wParam`. That window carries a property of the same name (value 1) when the running version supports it. Only a visible top-level window of another process is hidden; the shell's desktop and taskbar never are.
+Another program can also ask for a **named** window to be minimized: post the registered window message `minimize-to-tray.HideHwnd.v1` (`RegisterWindowMessage`) to the hidden window titled `minimize-to-tray-stub` (class `AutoHotkeyGUI`, process `minimize-to-tray.exe`), with the window's handle in `wParam`. `FindWindow` finds it although it is hidden; an AutoHotkey script needs `DetectHiddenWindows(true)` first. That window carries a property of the same name (value 1) when the running version supports it. Only a visible top-level window of another process is hidden; the shell's desktop and taskbar never are.
 
 Windows of the same app collapse under a single tray icon (showing the app's own icon):
 
@@ -104,6 +104,10 @@ If `Win+Shift+Z` or middle-click consistently fails to minimize certain windows,
 The app shows a notification when Windows refuses to hide or show a window; a window it may not show stays in the tray until it can.
 
 **Fix:** enable **Run as Administrator** in the About dialog or tray right-click menu. The app will relaunch with a UAC prompt and persist the preference for future logins.
+
+### "... is not responding, so its window cannot be hidden now"
+
+The program is frozen. After about 5 seconds Windows shows a pale window of its own in its place, with "(Not Responding)" in the title; `Win+Shift+Z` and middle-click on its title bar give the same notification there. Try again when the program responds.
 
 ### A window stays visible after `Win+Shift+Z` or middle-click
 
