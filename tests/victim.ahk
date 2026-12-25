@@ -20,6 +20,8 @@
 ;   click       no windows: clicks the middle mouse button <x> times where the cursor is, and exits. With
 ;               1 for <y> it first waits for the event "mtt-test-click", and the file named by <title>
 ;               gets three lines of times in ms: waits of 200 ms, the clicks, waits of 200 ms again
+;   closing     no windows to hide: creates a hidden window and closes it, every <x> ms and <y> times, and
+;               exits. The window whose handle is <title> counts them in its property "mtt-test-closed"
 SetWinDelay(-1)
 
 global mode  := A_Args[1]
@@ -51,6 +53,14 @@ if (mode = "click") {
     times := TimesOf(baseX, MiddleClick)
     if (baseY)
         FileAppend(times "`n" TimesOf(6, Wait200) "`n", A_Args[4])
+    ExitApp
+}
+if (mode = "closing") {
+    Loop baseY {
+        DllCall("Sleep", "UInt", baseX)
+        DllCall("DestroyWindow", "Ptr", NewWindow("Static", "", 0, 0, 0, 10, 10))
+        DllCall("SetPropW", "Ptr", Integer(A_Args[4]), "Str", "mtt-test-closed", "Ptr", A_Index)
+    }
     ExitApp
 }
 if (mode = "nohide" || mode = "noshow")

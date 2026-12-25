@@ -45,8 +45,9 @@ T_RunAll() {
         Test_FrozenProgramDoesNotFreezeTheRestore,
         Test_FrozenProgramIsNotHidden,
         Test_StandInForAFrozenWindowMeansThatWindow,
-        Test_TitleBarOfAStandInIsFoundWithoutAskingIt,
         Test_ProgramsOwnWindowOfClassGhostIsHidden,
+        Test_QuestionToAFrozenProgramEndsWhileWindowsClose,
+        Test_QuestionForTheTitleBarEndsWhileWindowsClose,
         Test_FrozenProgramInTheRescueDialogGoesToTheTray,
         Test_FrozenProgramDoesNotFreezeTheExit,
         Test_ProgramIsFrozenFromTheFirstMomentOn,
@@ -436,9 +437,9 @@ Test_MiddleClickOnADocumentWindowIsThePrograms() {
     ; bar (MDI). Hiding the whole program for a click there would be wrong.
     plain := Victim("plain", 40, 420, "mtt clicked first")[1]
     w := Victim("document", 420, 160, "mtt documents")[1]
-    click := '"' A_AhkPath '" "' T_VICTIM '" click 1 0'
+    clickOnce := '"' A_AhkPath '" "' T_VICTIM '" click 1 0'
     T_PointAtTitle(plain)
-    T_RunToEnd(click)
+    T_RunToEnd(clickOnce)
     if (!T_Wait(() => !Visible(plain), "test setup: a middle-click on a title bar does nothing, so one that reaches the program proves nothing"))
         return
     WinGetClientPos(&x, &y, &width, &height, w)
@@ -446,7 +447,7 @@ Test_MiddleClickOnADocumentWindowIsThePrograms() {
     Eq(T_HitAnswers(child, w), "2 1", "test setup: answers of the windows under the cursor")
     Eq(DllCall("GetWindowLongW", "Ptr", child, "Int", -16, "UInt") & 0xC00000, 0xC00000, "test setup: title bar in the style of the document window")
     Check(!MouseOverTitleBar(), "the title bar of a document window counts as the program's")
-    T_RunToEnd(click)
+    T_RunToEnd(clickOnce)
     T_Wait(() => !Visible(w) || Clicks("up"), "the middle-click neither reached the program nor hid it")
     Eq(Visible(w), 1, "the program's window is visible")
     Eq(Clicks("down") " " Clicks("up"), "1 1", "middle button down and up that reached the program")
@@ -793,7 +794,8 @@ Test_FrozenProgramIsNotHidden() {
 }
 T_FreezeUntilCovered(hwnd) {
     ; Freeze the program and wait until Windows has put its own window over the one in front. Returns
-    ; that one, or 0. Afterwards Windows may not let this program move the mouse, so put it in place before.
+    ; that one, or 0. Windows does that when a program asks whether the window is hung, or when
+    ; somebody clicks on it, and not by itself.
     standIn := 0
     if (!T_Wait(() => T_InFront(hwnd), "test setup: the window does not come to the front"))
         return 0
@@ -803,6 +805,7 @@ T_FreezeUntilCovered(hwnd) {
     return standIn
 
     Covered() {
+        DllCall("IsHungAppWindow", "Ptr", hwnd)
         front := DllCall("GetForegroundWindow", "Ptr"), cls := ""
         try cls := WinGetClass(front)
         if (cls !== "Ghost" || DllCall("HungWindowFromGhostWindow", "Ptr", front, "Ptr") != hwnd)
@@ -844,25 +847,6 @@ Test_StandInForAFrozenWindowMeansThatWindow() {
         Check(notices == 1 && !InStr(said, "refused"), how ": expected one notice '" start " ...', log: " said)
     }
 }
-Test_TitleBarOfAStandInIsFoundWithoutAskingIt() {
-    w := Victim("hang", 420, 160, "mtt frozen and clicked")[1]
-    for where, wanted in Map("on the title bar", true, "below it", false) {
-        T_Responds(w)
-        WinGetClientPos(&x, &y, &width, &height, w)
-        T_PointAt(x + width // 4, wanted ? y - 12 : y + 12, w)
-        if (!(standIn := T_FreezeUntilCovered(w)))
-            return
-        MouseGetPos(, , &under)
-        Eq(under, standIn, "test setup: Windows' window is under the cursor, " where)
-        found := MouseOverTitleBar(), target := WinExist()
-        T_StillFrozen(w, true)
-        Eq(found ? 1 : 0, wanted ? 1 : 0, "counts as title bar, cursor " where)
-        if (found)
-            Eq(target, standIn, "the window to hide")
-        T_Wake(w)
-        T_Wait(() => !DllCall("IsWindow", "Ptr", standIn) || !Visible(standIn), "test setup: Windows' window stays after the program has woken up")
-    }
-}
 Test_ProgramsOwnWindowOfClassGhostIsHidden() {
     w := Victim("ghost", 100, 100, "mtt ghost story")[1]
     Eq(WinGetClass(w), "Ghost", "test setup: class")
@@ -874,6 +858,52 @@ Test_ProgramsOwnWindowOfClassGhostIsHidden() {
     Eq(Tracked(), 1, "tracked windows")
     ClickTray(WM_LBUTTONUP)
     Eq(Visible(w), 1, "visible after a click on its tray icon")
+}
+T_CloseWindows(hwnd, every, times) {
+    ; Another program closes a window every so often from now on. Windows tells the app about each. Returns
+    ; whether it has begun.
+    Run('"' A_AhkPath '" "' T_VICTIM '" closing ' every " " times " " hwnd, , , &pid)
+    T_Pids.Push(pid)
+    return T_Wait(() => T_Closed(hwnd) >= 1, "test setup: the other program closes no windows")
+}
+T_Closed(hwnd) => DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-closed", "Ptr")
+Test_QuestionToAFrozenProgramEndsWhileWindowsClose() {
+    ; A question that starts its 2 s again after every closed window ends only when no more are
+    ; closed. So the answer must be there before the other program is through with its 20.
+    times := 20
+    w := Victim("hang", 100, 100, "mtt frozen and asked")[1]
+    T_Responds(w)
+    Check(hWinEventHook, "test setup: the app does not listen for closed windows")
+    if (!T_CloseWindows(w, 700, times))
+        return
+    T_Freeze(w)
+    Check(!DllCall("IsHungAppWindow", "Ptr", w), "test setup: Windows counts the program as frozen already, so it was not really asked")
+    before := T_Closed(w)
+    Check(NotResponding(w), "a frozen program counts as healthy")
+    after := T_Closed(w)
+    Check(T_FrozenState(w) == 1, "test setup: the program was awake again before the answer came")
+    Check(after > before, "test setup: no window was closed during the question, so this row proves nothing")
+    Check(after < times, "the question ended only when the other program had stopped closing windows")
+}
+Test_QuestionForTheTitleBarEndsWhileWindowsClose() {
+    ; The same for the question of 150 ms. When no window closes in that time, it is asked again.
+    times := 300
+    w := Victim("hang", 100, 100, "mtt frozen under the mouse")[1]
+    T_Responds(w)
+    Check(hWinEventHook, "test setup: the app does not listen for closed windows")
+    if (!T_CloseWindows(w, 20, times))
+        return
+    T_Freeze(w)
+    Loop {
+        asked := !DllCall("IsHungAppWindow", "Ptr", w), before := T_Closed(w)
+        answer := HitTest(w, A_TickCount + 150)
+        after := T_Closed(w)
+    } until (after > before || after >= times || !asked)
+    Check(asked, "test setup: Windows counts the program as frozen already, so it was not really asked")
+    Check(T_FrozenState(w) == 1, "test setup: the program was awake again before the question ended")
+    Eq(answer, "", "answer of a frozen program")
+    Check(after > before, "test setup: no window was closed during a question, so this row proves nothing")
+    Check(after < times, "the question ended only when the other program had stopped closing windows")
 }
 Test_FrozenProgramInTheRescueDialogGoesToTheTray() {
     w := Victim("hang", 100, 100, "mtt frozen orphan")[1]
@@ -900,14 +930,13 @@ Test_FrozenProgramDoesNotFreezeTheExit() {
 }
 Test_ProgramIsFrozenFromTheFirstMomentOn() {
     ; Ask without a pause until Windows counts the program as frozen, after 5 seconds. Every answer
-    ; must be yes. The row is about the question that is running at that moment, which Windows
-    ; refuses instead of letting it run out. That it was running and was refused shows in its time:
-    ; more than an instant, and less than the 2 s after which a question runs out. On a slow
-    ; computer the moment can fall between two questions, so there are three tries.
+    ; must be yes, also to the question that is running at that moment. That it was running shows in
+    ; its time: more than an instant. On a slow computer the moment can fall between two questions,
+    ; so there are three tries.
     w := Victim("hang", 100, 100, "mtt frozen")[1]
     T_Responds(w)
     Check(!NotResponding(w), "a healthy program counts as frozen")
-    counted := false, refused := false, times := ""
+    counted := false, running := false, times := ""
     Loop 3 {
         T_Freeze(w)
         Loop {
@@ -922,16 +951,16 @@ Test_ProgramIsFrozenFromTheFirstMomentOn() {
         } until (now)
         if (T_FrozenState(w) == 1) {
             counted := true
-            refused := !before && took >= 100 && took < 1900
+            running := !before && took >= 100
             times .= (times = "" ? "" : ", ") . (before ? "no question" : took " ms")
             Check(NotResponding(w), "a program that Windows counts as frozen counts as healthy")
             T_Wake(w)
         }
         T_Wait(() => !NotResponding(w), "a program that responds again counts as frozen")
-    } until (refused)
+    } until (running)
     Check(counted, "test setup: Windows never counted the program as frozen within a minute")
-    Check(refused, "test setup: no question was refused while it was running, so this row did not see that case. Questions running when "
-        . "Windows counted the program as frozen: " (times = "" ? "none" : times))
+    Check(running, "test setup: no question was running when Windows began to count the program as frozen, so this row did not see "
+        . "that case. The last question before that took: " (times = "" ? "none" : times))
 }
 Test_MenuListsWindowsWithTheSameTitle() {
     w := Victim("plain", 100, 100, "Untitled", "Untitled", "Restore &All")
@@ -1673,17 +1702,17 @@ Test_AnswerForAnotherCopyIsLeftAlone() {
 Test_OldAnswerFilesAreDeleted() {
     old := APP_DATA_DIR "\update-check-1.txt", fresh := APP_DATA_DIR "\update-check-2.txt", other := APP_DATA_DIR "\old-notes.txt"
     try {
-        for file in [old, fresh, other]
-            FileAppend("ok`n9.9.9`nnotes", file, "UTF-8-RAW")
-        for file in [old, other]
-            FileSetTime(DateAdd(A_Now, -2, "Days"), file)
+        for path in [old, fresh, other]
+            FileAppend("ok`n9.9.9`nnotes", path, "UTF-8-RAW")
+        for path in [old, other]
+            FileSetTime(DateAdd(A_Now, -2, "Days"), path)
         DeleteOldAnswerFiles()
         Check(!FileExist(old), "an answer of two days ago is still there")
         Check(FileExist(fresh), "an answer of today was deleted")
         Check(FileExist(other), "a file that is no answer was deleted")
     } finally {
-        for file in [old, fresh, other]
-            try FileDelete(file)
+        for path in [old, fresh, other]
+            try FileDelete(path)
     }
 }
 Test_FailedUpdateCheckIsLogged() {

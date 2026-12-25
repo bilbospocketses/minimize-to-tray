@@ -1734,10 +1734,7 @@ MouseOverTitleBar() {
             break
         hwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", GA_PARENT, "Ptr")
     }
-    answer := HitTest(top, deadline)
-    if (answer == "")       ; the window Windows shows for a frozen one cannot be asked
-        return IsStandIn(top) && CursorAboveClientArea(top) && WinExist("ahk_id " top) != 0
-    if (answer != HTCAPTION)
+    if (HitTest(top, deadline) != HTCAPTION)
         return false
     ; Windows Terminal's top window calls everything a title bar, its text and its tabs too. The
     ; empty part of its tab bar is a child window, and a separate title bar is outside the client area.
@@ -1774,36 +1771,34 @@ HitTest(hwnd, deadline) {
     x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
 
     lParam := ((y & 0xFFFF) << 16) | (x & 0xFFFF)
-    try
-        ; A 32-bit program's -1 arrives as 0xFFFFFFFF.
-        return SendMessage(WM_NCHITTEST, 0, lParam, , "ahk_id " hwnd, , , , timeLeft) << 32 >> 32
-    catch
-        return ""
+    answer := AskWindow(hwnd, WM_NCHITTEST, lParam, timeLeft)
+    return answer == "" ? "" : answer << 32 >> 32       ; a 32-bit program's -1 arrives as 0xFFFFFFFF
+}
+
+AskWindow(hwnd, msg, lParam, limit, &late := false) {
+    ; What a window answers to a message, or "" when it does not within limit ms. late: whether the
+    ; time ran out; otherwise the window is gone, or Windows refused the question.
+    ; SMTO_BLOCK keeps everything else waiting meanwhile. Without it, as in AutoHotkey's own
+    ; SendMessage(), Windows lets in messages from other programs and the word of every window that
+    ; closes on the desktop, and starts the whole time again after each: the wait can go on forever.
+    static SMTO_BLOCK := 1, SMTO_ABORTIFHUNG := 2, ERROR_TIMEOUT := 1460
+    answer := 0
+    A_LastError := 0        ; Windows does not set it for every refusal, and DllCall() hands on the old one
+    ok := DllCall("SendMessageTimeoutW", "Ptr", hwnd, "UInt", msg, "Ptr", 0, "Ptr", lParam
+        , "UInt", SMTO_BLOCK | SMTO_ABORTIFHUNG, "UInt", limit, "Ptr*", &answer, "Ptr")
+    late := !ok && A_LastError == ERROR_TIMEOUT
+    return ok ? answer : ""
 }
 
 CursorInClientArea(hwnd) {
-    at := CursorFromClientArea(hwnd)
-    return at && at.x >= 0 && at.y >= 0 && at.x < at.width && at.y < at.height
-}
-
-CursorAboveClientArea(hwnd) {
-    ; On the title bar of a window with an ordinary frame and no menu bar, without asking its program.
-    at := CursorFromClientArea(hwnd)
-    return at && at.y < 0 && at.x >= 0 && at.x < at.width
-}
-
-CursorFromClientArea(hwnd) {
-    ; Where the cursor is, counted from the top left corner of the client area, and how large that
-    ; is; 0 when Windows does not say. None of these calls waits for the window's program.
     pt := Buffer(8, 0), area := Buffer(16, 0)
     prev := UseScalingOf(hwnd)
     ok := DllCall("GetCursorPos", "Ptr", pt)
        && DllCall("ScreenToClient", "Ptr", hwnd, "Ptr", pt)
        && DllCall("GetClientRect", "Ptr", hwnd, "Ptr", area)
     RestoreScaling(prev)
-    if (!ok)
-        return 0
-    return { x: NumGet(pt, 0, "Int"), y: NumGet(pt, 4, "Int"), width: NumGet(area, 8, "Int"), height: NumGet(area, 12, "Int") }
+    x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
+    return ok && x >= 0 && y >= 0 && x < NumGet(area, 8, "Int") && y < NumGet(area, 12, "Int")
 }
 
 UseScalingOf(hwnd) {
@@ -1999,10 +1994,11 @@ HideAndStash(hwnd) {
 
 IsStandIn(hwnd, &frozen := 0) {
     ; Once a program has been frozen for 5 seconds, Windows covers its window with one of its own:
-    ; the same place and title, class "Ghost", made by dwm.exe. That one gets the focus and the
-    ; clicks. Windows does not let us look at its program. frozen is the window behind it, or 0
-    ; when Windows does not say. A program may call a class of its own "Ghost" too: no frozen
-    ; window is behind that one, and it is not dwm.exe's.
+    ; the same place and title, class "Ghost", made by dwm.exe. That one gets the focus, so the
+    ; hotkey means it. The middle button does not: Windows keeps clicks on it from this app.
+    ; Windows does not let us look at its program. frozen is the window behind it, or 0 when
+    ; Windows does not say. A program may call a class of its own "Ghost" too: no frozen window is
+    ; behind that one, and it is not dwm.exe's.
     global FROZEN_WINDOW_LOOKUP
     frozen := 0, cls := "", pid := 0
     try cls := WinGetClass("ahk_id " hwnd)
@@ -2049,15 +2045,10 @@ NotResponding(hwnd) {
     ; Whether the window's program is frozen. Windows itself only says so after 5 seconds.
     if (DllCall("IsHungAppWindow", "Ptr", hwnd))
         return true
-    try
-        SendMessage(0, 0, 0, , hwnd, , , , 2000)    ; WM_NULL
-    catch TimeoutError
-        return true
-    catch {
-        ; The window is gone, or Windows refused the question: at once for an elevated program,
-        ; and for one that starts to count as frozen meanwhile. Only the last is a yes below.
-    }
-    return DllCall("IsHungAppWindow", "Ptr", hwnd) != 0
+    AskWindow(hwnd, 0, 0, 2000, &late)      ; WM_NULL
+    ; No answer for another reason: the window is gone, or Windows refused the question, at once for
+    ; an elevated program and for one that counts as frozen since just now. Only the last is a yes.
+    return late || DllCall("IsHungAppWindow", "Ptr", hwnd) != 0
 }
 
 ShowHiddenWindow(hwnd, &hung := false) {

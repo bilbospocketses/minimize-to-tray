@@ -107,7 +107,7 @@ The app shows a notification when Windows refuses to hide or show a window; a wi
 
 ### "... is not responding, so its window cannot be hidden now"
 
-The program is frozen. After about 5 seconds Windows shows a pale window of its own in its place, with "(Not Responding)" in the title; `Win+Shift+Z` and middle-click on its title bar give the same notification there. Try again when the program responds.
+The program is frozen. After about 5 seconds Windows shows a pale window of its own in its place, with "(Not Responding)" in the title; `Win+Shift+Z` gives the same notification there. A middle-click on that window does nothing. Try again when the program responds.
 
 ### A window stays visible after `Win+Shift+Z` or middle-click
 
