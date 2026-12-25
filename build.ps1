@@ -37,7 +37,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.35',
+    [string]$Version = '1.0.36',
     [switch]$SkipHelper
 )
 
@@ -54,7 +54,7 @@ $distDir    = Join-Path $repoRoot 'dist'
 $stagingDir = Join-Path $distDir  'staging'
 
 # Vendored Ahk2Exe + AHK runtime
-$ahkVer  = 'v2.0.26'
+$ahkVer  = 'v2.0.35'
 $a2eVer  = 'v1.1.37.02a2'
 $ahkStub = Join-Path $repoRoot "dependencies\autohotkey\$ahkVer\AutoHotkey64.exe"
 $ahk2exe = Join-Path $repoRoot "dependencies\autohotkey\ahk2exe\$a2eVer\Ahk2Exe.exe"
@@ -103,7 +103,7 @@ $mainSizeKB = [math]::Round((Get-Item -LiteralPath $mainExePath).Length / 1KB, 1
 Write-Host ('      built : ' + $mainSizeKB + ' KB')
 
 # The exe's file and product version must be the app's release version ($Version),
-# not the AutoHotkey runtime's (the /base stub's own version info, e.g. 2.0.26).
+# not the AutoHotkey runtime's (the /base stub's own version info, e.g. 2.0.35).
 # Accepts $Version itself or $Version padded with trailing .0 parts (1.0.33.0).
 $mainVerInfo  = (Get-Item -LiteralPath $mainExePath).VersionInfo
 $versionRegex = '^' + [regex]::Escape($Version) + '(\.0)*$'

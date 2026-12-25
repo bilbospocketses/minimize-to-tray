@@ -23,9 +23,9 @@ To iterate on the AHK script without rebuilding the .exe each time, run it with 
 vendored AutoHotkey v2 interpreter — no system AHK install required:
 
 ```powershell
-& '.\dependencies\autohotkey\v2.0.26\AutoHotkey64.exe' .\minimize-to-tray.ahk
+& '.\dependencies\autohotkey\v2.0.35\AutoHotkey64.exe' .\minimize-to-tray.ahk
 # or with the dev flag forcing the update-available dot for UI smoke:
-& '.\dependencies\autohotkey\v2.0.26\AutoHotkey64.exe' .\minimize-to-tray.ahk /devshowdot
+& '.\dependencies\autohotkey\v2.0.35\AutoHotkey64.exe' .\minimize-to-tray.ahk /devshowdot
 ```
 
 ## Tests
@@ -35,7 +35,7 @@ moves the mouse and opens windows, so run it on a Windows machine or VM nobody i
 with the number of failed tests and writes `tests\results.txt`:
 
 ```powershell
-& '.\dependencies\autohotkey\v2.0.26\AutoHotkey64.exe' /ErrorStdOut .\tests\run-tests.ahk
+& '.\dependencies\autohotkey\v2.0.35\AutoHotkey64.exe' /ErrorStdOut .\tests\run-tests.ahk
 ```
 
 ## Project Structure
