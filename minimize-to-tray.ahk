@@ -60,7 +60,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.35"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.36"       ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -215,7 +215,7 @@ for arg in A_Args {
 ; --- Tray-icon-loss telemetry + self-heal globals ---
 DIAG_LOG_FILE := ""
 ; AHK v2 built-in tray icon uID on A_ScriptHwnd. Fixed (not discovered): proven to be
-; 0x404 for the pinned v2.0.26 runtime via an isolated probe. Kept in a var (not a raw
+; 0x404 for the v2.0.26 runtime via an isolated probe. Kept in a var (not a raw
 ; literal) only so the startup check can adopt a different uID if a future AHK runtime
 ; ever moves it - see DiagDiscoverAndStart.
 DiagAhkUid := 0x404
@@ -2300,7 +2300,7 @@ DiagProbeIconExists(hWnd, uid) {
 
 DiagDiscoverAndStart() {
     global DiagAhkUid, DiagLastAhkPresent
-    ; The built-in icon's uID is fixed at 0x404 (proven for the pinned AHK v2.0.26).
+    ; The built-in icon's uID is fixed at 0x404 (proven for AHK v2.0.26).
     ; We do NOT "discover or give up": if 0x404 is absent at startup but some other uID
     ; on A_ScriptHwnd is present, a future AHK moved it -> adopt + warn. But a genuinely
     ; absent icon (no uID present at all - the exact bug we hunt) must NOT disable

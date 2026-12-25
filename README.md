@@ -168,7 +168,7 @@ The `minimize-to-tray` source code is licensed under [MIT](LICENSE).
 
 ### Third-party attributions
 
-This project is built on top of [AutoHotkey](https://www.autohotkey.com/) ([github.com/AutoHotkey/AutoHotkey](https://github.com/AutoHotkey/AutoHotkey)), licensed under [GPL v2](dependencies/autohotkey/v2.0.26/LICENSE-AutoHotkey.txt). The AutoHotkey runtime is bundled into the compiled `minimize-to-tray.exe` (per Ahk2Exe's standard compilation model), so the executable is a combined work containing GPL-licensed components — distribution complies with GPL v2 terms.
+This project is built on top of [AutoHotkey](https://www.autohotkey.com/) ([github.com/AutoHotkey/AutoHotkey](https://github.com/AutoHotkey/AutoHotkey)), licensed under [GPL v2](dependencies/autohotkey/v2.0.35/LICENSE-AutoHotkey.txt). The AutoHotkey runtime is bundled into the compiled `minimize-to-tray.exe` (per Ahk2Exe's standard compilation model), so the executable is a combined work containing GPL-licensed components — distribution complies with GPL v2 terms.
 
 Build-time compilation uses [Ahk2Exe](https://github.com/AutoHotkey/Ahk2Exe), licensed under [WTFPL v2](dependencies/autohotkey/ahk2exe/v1.1.37.02a2/LICENSE-Ahk2Exe.txt). Ahk2Exe is used only at build time and is not bundled into the output.
 

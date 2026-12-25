@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.36] - 2026-12-25
+
+### Changed
+- **AutoHotkey 2.0.26 -> 2.0.35**, the runtime inside `minimize-to-tray.exe`. It brings nine releases of upstream fixes. Since 2.0.33 it uses the C runtime that is part of Windows 10 and 11 instead of a copy of its own, which its authors did to reduce false virus warnings.
+
 ## [1.0.35] - 2026-12-24
 
 ### Fixed

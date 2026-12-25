@@ -6,14 +6,18 @@ with a clone can build without installing AutoHotkey.
 
 | File | Version | Size | Source | Pin (SHA256) |
 | --- | --- | ---: | --- | --- |
-| [`autohotkey/v2.0.26/AutoHotkey64.exe`](autohotkey/v2.0.26/AutoHotkey64.exe) | v2.0.26 | 1.27 MB | [github.com/AutoHotkey/AutoHotkey @ v2.0.26](https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.26) (`AutoHotkey_2.0.26.zip` member) | `a2a54b8abc476d7671d4de0771bb54bf5f2373d79ff6871d0ba6a62c3b88ae00` |
-| [`autohotkey/v2.0.26/LICENSE-AutoHotkey.txt`](autohotkey/v2.0.26/LICENSE-AutoHotkey.txt) | v2.0.26 | 18 KB | same | `b27c1a7c92686e47f8740850ad24877a50be23fd3dbd44edee50ac1223135e38` |
+| [`autohotkey/v2.0.35/AutoHotkey64.exe`](autohotkey/v2.0.35/AutoHotkey64.exe) | v2.0.35 | 1.10 MB | [github.com/AutoHotkey/AutoHotkey @ v2.0.35](https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.35) (`AutoHotkey_2.0.35.zip` member) | `e4177faaf1e41bf75e1bb6ad16ad89707e8c540d980ea5b2e1c4f0121958bc06` |
+| [`autohotkey/v2.0.35/LICENSE-AutoHotkey.txt`](autohotkey/v2.0.35/LICENSE-AutoHotkey.txt) | v2.0.35 | 18 KB | same | `2f37ec8a6e912402a7d79ea03e5e33eacf54d1bf1fc7e3b0eab3a69bd8b23252` |
 | [`autohotkey/ahk2exe/v1.1.37.02a2/Ahk2Exe.exe`](autohotkey/ahk2exe/v1.1.37.02a2/Ahk2Exe.exe) | v1.1.37.02a2 | 972 KB | [github.com/AutoHotkey/Ahk2Exe @ Ahk2Exe1.1.37.02a2](https://github.com/AutoHotkey/Ahk2Exe/releases/tag/Ahk2Exe1.1.37.02a2) (`Ahk2Exe1.1.37.02a2.zip` member) | (zip pin) `c29b8c3a5124850d79fc9e66e2ca79677c377d7f31631ad3022ba159c5d9e3be` |
 | [`autohotkey/ahk2exe/v1.1.37.02a2/LICENSE-Ahk2Exe.txt`](autohotkey/ahk2exe/v1.1.37.02a2/LICENSE-Ahk2Exe.txt) | — | <1 KB | [github.com/AutoHotkey/Ahk2Exe @ master/COPYING](https://github.com/AutoHotkey/Ahk2Exe/blob/master/COPYING) | — |
 
+`AutoHotkey_2.0.35.zip` has sha256 `d7f5b40cfadcdab20cf3f1534d0a27bc7cc1a269731e4c4dad8525ca018f1e45`, which
+matches the digest GitHub shows for the release asset. Upstream does not sign `AutoHotkey64.exe`, and its notes for
+this version list no checksum.
+
 ## Licenses
 
-- **AutoHotkey v2** is licensed under [GPL v2](autohotkey/v2.0.26/LICENSE-AutoHotkey.txt). The `AutoHotkey64.exe` runtime stub is the base that Ahk2Exe bundles into the compiled `minimize-to-tray.exe`, so the compiled output is a combined work containing GPL-licensed components — its distribution complies with GPL v2 terms (license text included, source available at the link above).
+- **AutoHotkey v2** is licensed under [GPL v2](autohotkey/v2.0.35/LICENSE-AutoHotkey.txt). The `AutoHotkey64.exe` runtime stub is the base that Ahk2Exe bundles into the compiled `minimize-to-tray.exe`, so the compiled output is a combined work containing GPL-licensed components — its distribution complies with GPL v2 terms (license text included, source available at the link above).
 - **Ahk2Exe** is licensed under [WTFPL v2](autohotkey/ahk2exe/v1.1.37.02a2/LICENSE-Ahk2Exe.txt). Used only at build time; not bundled into the compiled output.
 
 The `minimize-to-tray.ahk` source itself is licensed under MIT (see [`../LICENSE`](../LICENSE)).
