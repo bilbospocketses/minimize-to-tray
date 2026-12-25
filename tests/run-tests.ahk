@@ -1,0 +1,612 @@
+#Requires AutoHotkey v2.0
+#Warn All, StdOut
+; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse and open windows,
+; so run them on a machine (or VM) nobody is using:
+;
+;   AutoHotkey64.exe /ErrorStdOut tests\run-tests.ahk [results-file]
+;
+; The app script is #Included, so the tests call its real functions in-process. The windows
+; being hidden belong to a separate process (victim.ahk), as in real use. LOCALAPPDATA points
+; at a scratch folder before the app initializes, so your own hidden-window state is not touched.
+; Exit code: the number of failed tests. A test that checks nothing fails.
+
+global T_RESULTS := A_Args.Length ? A_Args[1] : A_ScriptDir "\results.txt"
+global T_SANDBOX := A_Temp "\mtt-tests-" ProcessExist()
+global T_VICTIM  := A_ScriptDir "\victim.ahk"
+global T_Checks := 0, T_Problems := [], T_Pids := []
+try FileDelete(T_RESULTS)
+DirCreate(T_SANDBOX)
+EnvSet("LOCALAPPDATA", T_SANDBOX)
+OnError(T_OnError)
+
+#Include ..\minimize-to-tray.ahk
+
+T_RunAll()
+
+T_RunAll() {
+    tests := [
+        Test_TitleBarHitTestUsesScreenCoordinates,
+        Test_HideAndRestoreRoundTrip,
+        Test_SecondHideOfSameWindowIsNotCountedTwice,
+        Test_ReshownWindowCanBeHiddenAgain,
+        Test_ShellAndOwnWindowsAreNeverHidden,
+        Test_WindowThatRefusesToHideGetsNoTrayEntry,
+        Test_WindowThatCannotBeShownStaysInTray,
+        Test_MenuListsWindowsWithTheSameTitle,
+        Test_MenuShowsAmpersandsInTitles,
+        Test_RestoreAllSurvivesWindowsClosingMeanwhile,
+        Test_ClosedWindowLeavesTheTray,
+        Test_RescueDropsWindowsClosedWhileDialogOpen,
+        Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile,
+        Test_ExitRestoresWindowsWaitingInRescueDialog,
+        Test_ExitKeepsRecordOfWindowsItCouldNotShow,
+        Test_LeaveHiddenShowsWindowsThatCannotBeRecorded,
+        Test_StateFileRoundTripsAwkwardTitles,
+        Test_StateFileOfOlderVersionIsRead,
+        Test_FailedStateReadDoesNotDropRecords,
+        Test_LockedStateFileIsReadOnceItIsFree,
+        Test_UnreadStateFileIsNeverOverwritten,
+        Test_RecordsOfAnotherCopyAreKept,
+        Test_RecordsAreSavedAfterTheFolderIsDeleted,
+        Test_LoginTaskOfAnotherCopyIsLeftAlone,
+        Test_UnreadableDateDoesNotStopTheStart,
+        Test_TimeOfAHideIgnoresTheUsersCalendar,
+        Test_UninstallKeepsTheListWhileAWindowStaysHidden,
+        Test_HotkeysWaitForTheStartToFinish,
+        Test_RestoreDuringHideDoesNotLoseTheWindow,
+        Test_ExitWritesTheStateFileOnce,
+        Test_MissingGroupIconIsAddedAgain,
+        Test_DiagLogIsCapped,
+        Test_IconExtractionDoesNotLeak,
+    ]
+    ; The app's own timers would run in the middle of a test.
+    for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
+        SetTimer(timer, 0)
+    failed := 0
+    for fn in tests {
+        global T_Checks := 0, T_Problems := []
+        T_Setup()
+        try fn()
+        catch as e
+            T_Problems.Push("threw " Type(e) ": " e.Message " (line " e.Line ")")
+        T_Teardown()
+        if (!T_Checks)
+            T_Problems.Push("checked nothing")
+        if (T_Problems.Length)
+            failed++
+        T_Log((T_Problems.Length ? "FAIL " : "PASS ") fn.Name)
+        for p in T_Problems
+            T_Log("       " p)
+    }
+    T_Log(Format("{1} passed, {2} failed, 0 skipped, {3} total", tests.Length - failed, failed, tests.Length))
+    global cleanupRestoreOnExit := false
+    try DirDelete(T_SANDBOX, true)
+    ExitApp(failed)
+}
+
+; ---- helpers -----------------------------------------------------------------
+T_Log(line) {
+    FileAppend(line "`n", T_RESULTS, "UTF-8-RAW")
+}
+T_OnError(e, mode) {
+    ; An error in a timer or callback thread: record it instead of blocking on a dialog.
+    T_Problems.Push("unhandled " Type(e) ": " e.Message " (line " e.Line ")")
+    return 1
+}
+Check(cond, what) {
+    global T_Checks += 1
+    if (!cond)
+        T_Problems.Push(what)
+}
+Eq(actual, expected, what) => Check(actual == expected, what ": expected <" expected ">, got <" actual ">")
+Visible(hwnd) => DllCall("IsWindowVisible", "Ptr", hwnd) ? 1 : 0
+T_Setup() {
+    Groups.Clear()
+    HiddenState_AtomicWrite(JsonEncodeHiddenState([]))
+    T_ForgetRecords()
+    HiddenState_Save([])
+}
+T_Teardown() {
+    global T_Pids
+    try CloseRescue()
+    for pid in T_Pids {
+        try ProcessClose(pid)
+        ProcessWaitClose(pid)
+    }
+    T_Pids := []
+    Sleep(50)
+    for name, group in Groups
+        ShellNotifyDelete(group.trayUid)
+    Groups.Clear()
+}
+Victim(mode, x, y, titles*) {
+    ; Start a victim process and return its window handles, in title order.
+    cmd := Format('"{1}" "{2}" {3} {4} {5}', A_AhkPath, T_VICTIM, mode, x, y)
+    for t in titles
+        cmd .= ' "' t '"'
+    Run(cmd, , , &pid)
+    T_Pids.Push(pid)
+    Loop {
+        hwnds := [], seen := Map()
+        for t in titles {
+            for h in WinGetList("ahk_pid " pid) {
+                if (!seen.Has(h) && WinGetTitle(h) == t && Visible(h)) {
+                    seen[h] := true
+                    hwnds.Push(h)
+                    break
+                }
+            }
+        }
+        if (hwnds.Length == titles.Length)
+            break
+        if (!ProcessExist(pid))
+            throw Error("victim process ended before its windows appeared")
+        Sleep(20)
+    }
+    Sleep(100)
+    return hwnds
+}
+Only() {
+    ; The single tracked group (every victim runs under the same process name).
+    for name, group in Groups
+        return group
+    return { windows: [], trayUid: 0 }
+}
+OnlyName() {
+    for name, group in Groups
+        return name
+    return ""
+}
+Tracked() {
+    n := 0
+    for name, group in Groups
+        n += group.windows.Length
+    return n
+}
+ClickTray(event) => OnTrayMessage(Only().trayUid, event, WM_TRAYCALLBACK, scriptGuiHwnd)
+SavedHwnds() {
+    out := Map()
+    for e in HiddenState_Read()
+        out[e.hwnd] := true
+    return out
+}
+
+; ---- tests -------------------------------------------------------------------
+Test_TitleBarHitTestUsesScreenCoordinates() {
+    other  := Victim("plain", 40, 420, "mtt active elsewhere")[1]
+    target := Victim("plain", 420, 160, "mtt hit target")[1]
+    WinActivate(other)
+    WinWaitActive(other)
+    WinGetPos(&x, &y, &w, &h, target)
+    DllCall("SetCursorPos", "Int", x + w // 2, "Int", y + 12)
+    Sleep(50)
+    MouseGetPos(, , &under)
+    Eq(under, target, "test setup: window under the cursor")
+    Check(MouseOverTitleBar(), "cursor on the title bar of an inactive window is not recognized")
+    WinActivate(target)
+    WinWaitActive(target)
+    Check(MouseOverTitleBar(), "cursor on the title bar of the active window is not recognized")
+    DllCall("SetCursorPos", "Int", x + w // 2, "Int", y + h // 2)
+    Sleep(50)
+    Check(!MouseOverTitleBar(), "cursor in the middle of the window counts as title bar")
+}
+Test_HideAndRestoreRoundTrip() {
+    w := Victim("plain", 100, 100, "mtt one", "mtt two")
+    HideAndStash(w[1]), HideAndStash(w[2])
+    Eq(Visible(w[1]) + Visible(w[2]), 0, "visible after hide")
+    Eq(Tracked(), 2, "tracked windows")
+    Eq(SavedHwnds().Count, 2, "windows in the state file")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Visible(w[2]), 1, "last hidden window after one click")
+    Eq(Visible(w[1]), 0, "first hidden window after one click")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Visible(w[1]), 1, "first hidden window after two clicks")
+    Eq(Groups.Count, 0, "tray groups left")
+    Eq(SavedHwnds().Count, 0, "windows left in the state file")
+}
+Test_SecondHideOfSameWindowIsNotCountedTwice() {
+    w := Victim("plain", 100, 100, "mtt twice")
+    HideAndStash(w[1]), HideAndStash(w[1])
+    Eq(Tracked(), 1, "tracked windows")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Groups.Count, 0, "tray groups left after restoring the only window")
+}
+Test_ReshownWindowCanBeHiddenAgain() {
+    ; An app can show its own window again (a second launch, a notification click).
+    w := Victim("plain", 100, 100, "mtt reshown")
+    HideAndStash(w[1])
+    WinShow(w[1])
+    HideAndStash(w[1])
+    Eq(Visible(w[1]), 0, "visible after the second hide")
+    Eq(Tracked(), 1, "tracked windows")
+}
+Test_ShellAndOwnWindowsAreNeverHidden() {
+    shellWin := Victim("shell", 100, 100, "mtt fake desktop")[1]
+    Eq(WinGetClass(shellWin), "WorkerW", "test setup: class")
+    HideAndStash(shellWin)
+    Eq(Visible(shellWin), 1, "desktop window visible")
+    own := Gui(, "mtt own window")
+    own.Show("x50 y50 w200 h100")
+    HideAndStash(own.Hwnd)
+    Eq(Visible(own.Hwnd), 1, "own window visible")
+    own.Destroy()
+    Eq(Tracked(), 0, "tracked windows")
+}
+Test_WindowThatRefusesToHideGetsNoTrayEntry() {
+    w := Victim("nohide", 100, 100, "mtt unhidable")
+    HideAndStash(w[1])
+    Eq(Visible(w[1]), 1, "test setup: still visible")
+    Eq(Groups.Count, 0, "tray groups for a window that is still on screen")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+}
+Test_WindowThatCannotBeShownStaysInTray() {
+    w := Victim("noshow", 100, 100, "mtt unshowable")
+    HideAndStash(w[1])
+    Eq(Visible(w[1]), 0, "test setup: hidden")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Tracked(), 1, "tracked windows after a failed click restore")
+    RestoreAll(OnlyName())
+    Eq(Tracked(), 1, "tracked windows after a failed Restore All")
+    RestoreSpecific(OnlyName(), w[1])
+    Eq(Tracked(), 1, "tracked windows after a failed menu restore")
+    Eq(SavedHwnds().Count, 1, "windows in the state file")
+}
+Test_MenuListsWindowsWithTheSameTitle() {
+    w := Victim("plain", 100, 100, "Untitled", "Untitled", "Restore &All")
+    for h in w
+        HideAndStash(h)
+    m := BuildGroupMenu(OnlyName())
+    ; three windows, a separator, Restore All, Close All
+    Eq(DllCall("GetMenuItemCount", "Ptr", m.Handle), 6, "menu items")
+}
+Test_MenuShowsAmpersandsInTitles() {
+    w := Victim("plain", 100, 100, "Salt & Pepper")
+    HideAndStash(w[1])
+    m := BuildGroupMenu(OnlyName())
+    buf := Buffer(400, 0)
+    DllCall("GetMenuStringW", "Ptr", m.Handle, "UInt", 0, "Ptr", buf, "Int", 199, "UInt", 0x400)
+    Eq(StrGet(buf, "UTF-16"), "Salt && Pepper", "menu text")
+}
+Test_RestoreAllSurvivesWindowsClosingMeanwhile() {
+    w := Victim("closeothers", 100, 100, "mtt a", "mtt b", "mtt c")
+    for h in w
+        HideAndStash(h)
+    Eq(Tracked(), 3, "test setup: tracked")
+    RestoreAll(OnlyName())
+    Eq(Visible(w[3]), 1, "the window restored first")
+    Eq(Groups.Count, 0, "tray groups left")
+}
+Test_ClosedWindowLeavesTheTray() {
+    w := Victim("plain", 100, 100, "mtt stays", "mtt closes")
+    HideAndStash(w[1]), HideAndStash(w[2])
+    WinClose(w[2])
+    Loop 100 {
+        if (Tracked() == 1)
+            break
+        Sleep(20)
+    }
+    Eq(Tracked(), 1, "tracked windows")
+    Eq(SavedHwnds().Count, 1, "windows in the state file")
+}
+T_Orphan(hwnds) {
+    ; Leave the windows as a crashed session would: hidden, on file, in no group.
+    for h in hwnds
+        HideAndStash(h)
+    ShellNotifyDelete(Only().trayUid)
+    Groups.Clear()
+    RescueOrphanedWindows()
+    Check(IsObject(rescueGui), "test setup: rescue dialog did not open")
+}
+Test_RescueDropsWindowsClosedWhileDialogOpen() {
+    w := Victim("plain", 100, 100, "mtt orphan 1", "mtt orphan 2")
+    T_Orphan(w)
+    WinClose(w[2])
+    WinWaitClose(w[2])
+    OnRescueCancel()
+    Eq(Tracked(), 1, "tracked windows")
+    Eq(SavedHwnds().Count, 1, "windows in the state file")
+}
+Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile() {
+    w := Victim("plain", 100, 100, "mtt orphan", "mtt hidden later")
+    T_Orphan([w[1]])
+    HideAndStash(w[2])
+    OnRescueRestoreAll()
+    Eq(Visible(w[1]), 1, "orphan visible")
+    Check(SavedHwnds().Has(w[2]), "the window hidden while the dialog was open lost its record")
+}
+Test_ExitRestoresWindowsWaitingInRescueDialog() {
+    w := Victim("plain", 100, 100, "mtt orphan at exit")
+    T_Orphan(w)
+    T_Exit()
+    Eq(Visible(w[1]), 1, "orphan visible after exit")
+}
+Test_ExitKeepsRecordOfWindowsItCouldNotShow() {
+    w := Victim("noshow", 100, 100, "mtt unshowable at exit")
+    HideAndStash(w[1])
+    T_Exit()
+    Eq(Visible(w[1]), 0, "test setup: still hidden")
+    Check(SavedHwnds().Has(w[1]), "a window that is still hidden lost its record")
+}
+Test_LeaveHiddenShowsWindowsThatCannotBeRecorded() {
+    global HIDDEN_STATE_FILE, cleanupRestoreOnExit
+    w := Victim("plain", 100, 100, "mtt leave hidden")
+    HideAndStash(w[1])
+    stateFile := HIDDEN_STATE_FILE
+    cleanupRestoreOnExit := false
+    T_Exit()
+    Eq(Visible(w[1]), 0, "visible after Leave Hidden with a good state file")
+    HIDDEN_STATE_FILE := T_SANDBOX "\no such folder\hidden.json"
+    RegisterTrayGroup(w[1], "again.exe", A_AhkPath)
+    T_Exit()
+    HIDDEN_STATE_FILE := stateFile
+    cleanupRestoreOnExit := true
+    Eq(Visible(w[1]), 1, "visible after Leave Hidden with nowhere to record it")
+}
+T_Exit() {
+    ; Cleanup() is the OnExit handler. Keep what later tests need: the destroy hook, and this
+    ; thread's own settings.
+    global hWinEventHook
+    hook := hWinEventHook, hWinEventHook := 0
+    wasCritical := A_IsCritical, winDelay := A_WinDelay
+    Cleanup("Menu", 0)
+    Critical(wasCritical)
+    SetWinDelay(winDelay)
+    hWinEventHook := hook
+}
+Test_StateFileRoundTripsAwkwardTitles() {
+    titles := ['[3] "quoted" {x} \path\', "tab`tand`nnewline", Chr(0x4F60) Chr(0x597D) " \n", '","pid":99,"x":"']
+    for i, t in titles
+        HiddenState_Append({ hwnd: 1000 + i, pid: 7, procName: "app.exe", procPath: "C:\a b\app.exe", appPath: "C:\a b\app.exe", title: t })
+    back := HiddenState_Read()
+    Eq(back.Length, titles.Length, "entries")
+    for i, e in back {
+        Eq(e.title, titles[i], "title " i)
+        Eq(e.pid, 7, "pid " i)
+    }
+}
+Test_StateFileOfOlderVersionIsRead() {
+    e := JsonDecodeHiddenState('{"version":1,"windows":[{"hwnd":5,"pid":6,"procName":"a.exe","procPath":"C:\\a.exe","title":"t","hiddenAt":"2026-01-01T00:00:00Z"}]}')
+    Eq(e.Length, 1, "entries")
+    Eq(e[1].appPath, "C:\a.exe", "appPath")
+}
+Test_FailedStateReadDoesNotDropRecords() {
+    w := Victim("plain", 100, 100, "mtt first", "mtt second")
+    HideAndStash(w[1])
+    FileDelete(HIDDEN_STATE_FILE)
+    HideAndStash(w[2])
+    Eq(SavedHwnds().Count, 2, "windows in the state file")
+}
+Test_LockedStateFileIsReadOnceItIsFree() {
+    HiddenState_Append(T_Record(5))
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    Eq(HiddenState_Records().Length, 0, "test setup: records while the file is locked")
+    held.Close()
+    Eq(HiddenState_Records().Length, 1, "records once the file is free")
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    SetTimer(() => held.Close(), -80)
+    Eq(HiddenState_Records().Length, 1, "records when the file is locked for a moment")
+}
+Test_UnreadStateFileIsNeverOverwritten() {
+    HiddenState_Append(T_Record(5))
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    HiddenState_Append(T_Record(6))
+    Eq(HiddenState_Records().Length, 1, "records known while the file is locked")
+    held.Close()
+    HiddenState_Append(T_Record(7))
+    saved := SavedHwnds()
+    for hwnd in [5, 6, 7]
+        Check(saved.Has(hwnd), "record " hwnd " is not in the file")
+
+    ; Free again only between reading the records and saving them.
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    entries := HiddenState_Records()
+    Eq(entries.Length, 0, "test setup: records while the file is locked")
+    held.Close()
+    Check(HiddenState_Save(entries), "not saved")
+    Eq(SavedHwnds().Count, 3, "records in the file")
+}
+Test_RecordsOfAnotherCopyAreKept() {
+    ; Another running copy of the app, from another folder, uses the same file.
+    HiddenState_Append(T_Record(5))
+    T_OtherCopyWrites(5, 8)
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6 8", "records after this copy added one")
+    HiddenState_Remove(5)
+    Eq(T_SavedList(), "6 8", "records after this copy removed one")
+    ; Windows can give the handle of a closed window to a new one, which the other copy then hides.
+    T_OtherCopyWrites(5, 6, 8)
+    HiddenState_Append(T_Record(7))
+    Eq(T_SavedList(), "5 6 7 8", "records after the other copy used a number again")
+    T_OtherCopyWrites(5, 6, 7)
+    HiddenState_Remove(6)
+    Eq(T_SavedList(), "5 7", "records after the other copy removed one")
+}
+T_OtherCopyWrites(hwnds*) {
+    entries := []
+    for hwnd in hwnds {
+        entry := T_Record(hwnd)
+        entry.hiddenAt := "2026-01-01T00:00:00Z"
+        entries.Push(entry)
+    }
+    Check(HiddenState_AtomicWrite(JsonEncodeHiddenState(entries)), "test setup: the other copy's write")
+}
+T_SavedList() {
+    list := ""
+    for hwnd in SavedHwnds()
+        list .= (list = "" ? "" : " ") hwnd
+    return list
+}
+Test_RecordsAreSavedAfterTheFolderIsDeleted() {
+    ; Uninstalling another copy deletes the folder.
+    HiddenState_Append(T_Record(5))
+    DirDelete(APP_DATA_DIR, true)
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6", "records")
+}
+Test_LoginTaskOfAnotherCopyIsLeftAlone() {
+    global SCHED_TASK_NAME
+    appTask := SCHED_TASK_NAME
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for path, expected in Map(A_ScriptFullPath, "0 1", A_AhkPath, "0 0", T_SANDBOX "\gone.exe", "1 1") {
+            T_LoginTask(path)
+            Eq(LoginTaskNeedsUpdate(false) " " LoginTaskNeedsUpdate(true), expected, "normal and elevated, task for " path)
+        }
+    } finally {
+        svc := ComObject("Schedule.Service")
+        svc.Connect()
+        try svc.GetFolder("\").DeleteTask(SCHED_TASK_NAME, 0)
+        SCHED_TASK_NAME := appTask
+    }
+}
+Test_UnreadableDateDoesNotStopTheStart() {
+    ; 1405 is 2026 in the Persian calendar; Windows has no dates before 1601.
+    for date in ["1405-10-04T01:02:03Z", "not a date, but long enough"]
+        Eq(FormatHiddenAtLocalShort(date), "", "time shown for " date)
+    Check(RegExMatch(FormatHiddenAtLocalShort("2026-12-25T01:02:03Z"), "^\d\d:\d\d$"), "no time shown for a good date")
+    w := Victim("plain", 100, 100, "mtt odd date")
+    HideAndStash(w[1])
+    for entry in HiddenState_Records()
+        entry.hiddenAt := "1405-10-04T01:02:03Z"
+    ShellNotifyDelete(Only().trayUid)
+    Groups.Clear()
+    RescueOrphanedWindows()
+    Check(IsObject(rescueGui), "the rescue dialog did not open")
+}
+Test_TimeOfAHideIgnoresTheUsersCalendar() {
+    ; The suite cannot switch the calendar of Windows. IsoUtc() works on the digits alone, so
+    ; look in the source that the time is written with it.
+    Check(InStr(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "entry.hiddenAt := IsoUtc(A_NowUTC)"), "the time is not written with IsoUtc()")
+    Eq(IsoUtc("20261225010203"), "2026-12-25T01:02:03Z", "stamp")
+    from := A_NowUTC
+    HiddenState_Append(T_Record(5))
+    written := HiddenState_Read()[1].hiddenAt
+    stamp := RegExReplace(written, "\D")
+    Check(StrLen(written) == 20 && stamp >= from && stamp <= A_NowUTC, "time of the hide: " written)
+}
+Test_UninstallKeepsTheListWhileAWindowStaysHidden() {
+    shy := Victim("noshow", 100, 100, "mtt unshowable at uninstall")[1]
+    plain := Victim("plain", 100, 100, "mtt at uninstall")[1]
+    HideAndStash(shy), HideAndStash(plain)
+    ShowWindowsBeforeUninstall()
+    Eq(Visible(plain), 1, "the window that can be shown")
+    Eq(Visible(shy), 0, "test setup: the other window")
+    Check(SavedHwnds().Has(shy), "a window that is still hidden lost its record")
+    HiddenState_Remove(shy)
+    ShowWindowsBeforeUninstall()
+    Check(!DirExist(APP_DATA_DIR), "the folder is still there after every window was shown")
+}
+T_LoginTask(path) {
+    ; As CreateOrUpdateScheduledTask() writes it, but it never starts: it has no trigger.
+    svc := ComObject("Schedule.Service")
+    svc.Connect()
+    task := svc.NewTask(0)
+    action := task.Actions.Create(0)
+    action.Path := A_WinDir "\System32\cmd.exe"
+    action.Arguments := '/c start "" "' path '"'
+    svc.GetFolder("\").RegisterTaskDefinition(SCHED_TASK_NAME, task, 6, "", "", 3)
+}
+T_Record(hwnd) => { hwnd: hwnd, pid: 6, procName: "a.exe", procPath: "C:\a.exe", appPath: "C:\a.exe", title: "t" }
+T_ForgetRecords() {
+    ; As in a new start.
+    global hiddenRecords := [], hiddenRecordsLoaded := false
+}
+Test_HotkeysWaitForTheStartToFinish() {
+    ; start.ahk writes A_IsSuspended when it exits. An install step exits early.
+    out := T_SANDBOX "\suspended.txt"
+    EnvSet("LOCALAPPDATA", T_SANDBOX "\start")
+    EnvSet("MTT_TEST_OUT", out)
+    for args, expected in Map("--veloapp-obsoleted 1.0.0", "1", "", "0") {
+        try FileDelete(out)
+        RunWait(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
+        Eq(FileExist(out) ? FileRead(out) : "nothing", expected, "A_IsSuspended at the exit of a start with '" args "'")
+    }
+    EnvSet("LOCALAPPDATA", T_SANDBOX)
+}
+Test_RestoreDuringHideDoesNotLoseTheWindow() {
+    ; A click on the tray icon after the window got its entry but before it is hidden. Writing
+    ; the record walks the list of records in between, so that is where the click comes.
+    global hiddenRecords
+    w := Victim("plain", 100, 100, "mtt restored too early")
+    seen := ""
+    hiddenRecords := T_WatchedRecords()
+    hiddenRecords.onWalk := ClickEarly
+    HideAndStash(w[1])
+    Eq(seen, "visible, in the tray", "test setup: the window at the click")
+    Check(Visible(w[1]) || HwndToGroup(w[1]) != "", "the window is hidden and has no tray entry")
+
+    ClickEarly() {
+        name := HwndToGroup(w[1])
+        seen := (Visible(w[1]) ? "visible" : "hidden") ", " (name != "" ? "in the tray" : "not in the tray")
+        if (name != "")
+            RestoreWindow(name, w[1])
+    }
+}
+class T_WatchedRecords extends Array {
+    ; Calls onWalk once, when the list is walked for the first time.
+    onWalk := ""
+    __Enum(n) {
+        action := this.onWalk
+        this.onWalk := ""
+        if (action)
+            action()
+        return super.__Enum(n)
+    }
+}
+Test_ExitWritesTheStateFileOnce() {
+    ; Each failed write takes 200 ms, so one write per window would show.
+    global HIDDEN_STATE_FILE, RESCUE_LOG_FILE
+    w := Victim("plain", 100, 100, "mtt exit 1", "mtt exit 2", "mtt exit 3")
+    for hwnd in w
+        HideAndStash(hwnd)
+    stateFile := HIDDEN_STATE_FILE, logFile := RESCUE_LOG_FILE
+    HIDDEN_STATE_FILE := T_SANDBOX "\no such folder\hidden.json"
+    RESCUE_LOG_FILE := T_SANDBOX "\exit-writes.log"
+    T_Exit()
+    HIDDEN_STATE_FILE := stateFile, RESCUE_LOG_FILE := logFile
+    writes := 0
+    Loop Read T_SANDBOX "\exit-writes.log"
+        writes += InStr(A_LoopReadLine, "no such folder") ? 1 : 0
+    Eq(writes, 1, "failed writes logged during the exit")
+    for i, hwnd in w
+        Eq(Visible(hwnd), 1, "window " i " visible after exit")
+}
+Test_MissingGroupIconIsAddedAgain() {
+    w := Victim("plain", 100, 100, "mtt icon lost")
+    HideAndStash(w[1])
+    uid := Only().trayUid
+    Check(DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon present")
+    ShellNotifyDelete(uid)
+    Check(!DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon gone")
+    wasCritical := A_IsCritical
+    DiagHeartbeat()     ; made for a thread of its own: it leaves Critical on
+    Critical(wasCritical)
+    Check(DiagProbeIconExists(scriptGuiHwnd, uid), "icon still missing after a heartbeat")
+}
+Test_DiagLogIsCapped() {
+    line := Format("{:1000}", "x") "`n", big := ""
+    Loop 1100
+        big .= line
+    try FileDelete(DIAG_LOG_FILE)
+    FileAppend(big, DIAG_LOG_FILE, "UTF-8")
+    DiagLog("after the cap")
+    Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
+    Check(FileExist(StrReplace(DIAG_LOG_FILE, ".log", ".prev.log")), "previous log not kept")
+}
+Test_IconExtractionDoesNotLeak() {
+    count := () => DllCall("GetGuiResources", "Ptr", DllCall("GetCurrentProcess", "Ptr"), "UInt", 1, "UInt")
+    DllCall("DestroyIcon", "Ptr", GetExeIcon(A_AhkPath))
+    before := count()
+    Check(before > 0, "test setup: no USER object count")
+    Loop 60 {
+        h := GetExeIcon(A_AhkPath)
+        if (A_Index == 1)
+            Check(h, "no icon extracted")
+        DllCall("DestroyIcon", "Ptr", h)
+    }
+    Check(count() - before < 30, "USER objects grew by " (count() - before) " over 60 extractions")
+}

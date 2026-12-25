@@ -69,7 +69,7 @@ The About dialog contains:
 
 - App icon + name + version.
 - Trigger reminder.
-- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task.
+- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task. If you use two copies of the app, for example an installed and a portable one, the task keeps starting the copy it was turned on in. To switch to the other copy, turn **Run on login** off and on again in that copy's tray menu. Turning **Run as Administrator** on or off in a copy, or installing the app, switches the task to that copy too.
 - **Run as Administrator** checkbox (mirrors the tray menu's toggle). When enabled, the app relaunches elevated and future logins start elevated automatically. When disabled, the app relaunches without elevation. Changes are applied on **OK**; closing with X or Escape discards. See [Troubleshooting](#minimizing-fails-on-certain-windows-elevation-mismatch) for when you'd want this.
 - Clickable GitHub URL.
 - **Light / Dark theme toggle** — a pill in the top-right corner showing ☀ and ☾ side by side; the active mode's glyph is in color, the other greyed out. Click a glyph to pick that mode, or the pill background to flip — dialog body and OS title bar re-style live without reopen. Fresh installs default to your current Windows Apps theme.
@@ -100,6 +100,8 @@ Releases are unsigned today. SmartScreen surfaces a warning on first run — cli
 ### Minimizing fails on certain windows (elevation mismatch)
 
 If `Win+Shift+Z` or middle-click consistently fails to minimize certain windows, those apps may be running elevated (as Administrator). Windows prevents a non-elevated process from interacting with elevated windows.
+
+The app shows a notification when Windows refuses to hide or show a window; a window it may not show stays in the tray until it can.
 
 **Fix:** enable **Run as Administrator** in the About dialog or tray right-click menu. The app will relaunch with a UAC prompt and persist the preference for future logins.
 
@@ -155,6 +157,7 @@ dotnet-tools.json       Project-pinned vpk (Velopack CLI)
 assets/                 App icon (.ico, .png) + source materials
 dependencies/           Vendored build-time binaries (AHK runtime + Ahk2Exe)
 .github/                Dependabot config + CI / Scorecard workflows
+tests/                  Regression tests (Windows only; see tests/run-tests.ahk)
 docs/specs/             Design specs
 docs/plans/             Implementation plans
 ```

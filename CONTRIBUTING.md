@@ -28,6 +28,16 @@ vendored AutoHotkey v2 interpreter — no system AHK install required:
 & '.\dependencies\autohotkey\v2.0.26\AutoHotkey64.exe' .\minimize-to-tray.ahk /devshowdot
 ```
 
+## Tests
+
+`tests/run-tests.ahk` calls the script's real functions against windows of a helper process. It
+moves the mouse and opens windows, so run it on a Windows machine or VM nobody is using. It exits
+with the number of failed tests and writes `tests\results.txt`:
+
+```powershell
+& '.\dependencies\autohotkey\v2.0.26\AutoHotkey64.exe' /ErrorStdOut .\tests\run-tests.ahk
+```
+
 ## Project Structure
 
 ```
@@ -38,6 +48,7 @@ dotnet-tools.json           Project-pinned vpk (Velopack CLI)
 assets/                     App icon (.ico, .png) + source materials
 dependencies/               Vendored AutoHotkey runtime + Ahk2Exe compiler
 .github/                    Dependabot config + CI / Scorecard workflows
+tests/                      Regression tests (Windows only)
 docs/specs/                 Design specs
 docs/plans/                 Implementation plans
 ```
