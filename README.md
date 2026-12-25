@@ -14,14 +14,14 @@
 
 ## Why
 
-Windows doesn't ship with minimize-to-tray. The existing utilities in this space (RBTray, MinTrayR, TrayIt, various AutoHotkey scripts) are stale, fork-fragmented, or behave inconsistently on modern Windows. This is a focused v1 with two triggers, exactly one configuration (run on login or don't), and consistent behavior across modern Win32 apps. See below for caveats on middle-click behavior with certain apps.
+Windows doesn't ship with minimize-to-tray. The existing utilities in this space (RBTray, MinTrayR, TrayIt, various AutoHotkey scripts) are stale, fork-fragmented, or behave inconsistently on modern Windows. This is a focused utility with two triggers, a handful of settings, and consistent behavior across modern Win32 apps. See below for caveats on middle-click behavior with certain apps.
 
 ## Install
 
 Two options from the [latest release](https://github.com/bilbospocketses/minimize-to-tray/releases/latest):
 
 - **`minimize-to-tray-win-Setup.exe`** (recommended) — Velopack installer. Per-user install to `%LocalAppData%\minimize-to-tray\`, adds Start Menu + Desktop shortcuts, registers in Add/Remove Programs, and wires up the in-app auto-update path. No UAC prompt. On first install the About dialog pops once so you can opt out of the **Run on login** default (which is ON for fresh installs).
-- **`minimize-to-tray-win-Portable.zip`** — extract anywhere and run `minimize-to-tray.exe`. No install, no shortcuts, no Add/Remove entry. Manual updates only (the in-app update flow needs the Velopack folder layout the installer creates).
+- **`minimize-to-tray-win-Portable.zip`** — extract anywhere and run `minimize-to-tray.exe`. No install, no shortcuts, no Add/Remove entry. It checks for updates and updates itself in place like the installed app, so keep it in a folder you can write to.
 
 The AutoHotkey runtime is bundled into the executable either way — there's nothing to install separately on the target machine.
 
@@ -29,9 +29,9 @@ The AutoHotkey runtime is bundled into the executable either way — there's not
 
 ### Updates
 
-When a newer version is published to the [Releases page](https://github.com/bilbospocketses/minimize-to-tray/releases), the always-visible **tray icon gains a small blue dot** in its lower-right corner (and its hover tooltip notes the update), and the **About dialog** shows a matching pulsing blue dot to the left of the theme toggle. Click the dot in the About dialog to open an **update dialog** showing the new version and its release notes (what changed) — then choose **Update now** to download and apply it in place (the app restarts on the new version automatically) or **Later** to dismiss.
+When a newer version is published to the [Releases page](https://github.com/bilbospocketses/minimize-to-tray/releases), the always-visible **tray icon gains a small blue dot** in its lower-right corner (and its hover tooltip notes the update), and the **About dialog** shows a matching pulsing blue dot to the left of the theme toggle. Click the dot in the About dialog to open an **update dialog** showing the new version and its release notes (what changed) — then choose **Update now** to download and apply it in place, or **Later** to dismiss. The app keeps running while the update downloads and restarts on the new version once it is ready; if the download fails, it says so and carries on.
 
-The update check runs ~5 seconds after each launch, every 5 minutes in the background, and when you open the About dialog — so the dot appears on its own without opening anything. Once an update has been detected the app stops re-checking (opening About won't fire a redundant check). While a check runs you may see a brief hourglass cursor; if one finds an update while About is open, the dot pops in live.
+The update check runs ~5 seconds after each launch, every 5 minutes in the background, and when you open the About dialog — so the dot appears on its own without opening anything. Once an update has been detected the app stops re-checking (opening About won't fire a redundant check). If a check finds an update while About is open, the dot pops in live.
 
 ## Usage
 
@@ -69,10 +69,10 @@ The About dialog contains:
 
 - App icon + name + version.
 - Trigger reminder.
-- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task. If you use two copies of the app, for example an installed and a portable one, the task keeps starting the copy it was turned on in. To switch to the other copy, turn **Run on login** off and on again in that copy's tray menu. Turning **Run as Administrator** on or off in a copy, or installing the app, switches the task to that copy too.
+- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task. If you use two copies of the app, for example an installed and a portable one, the task keeps starting the copy it was turned on in. To switch to the other copy, turn **Run on login** off and on again in that copy's tray menu. Turning **Run as Administrator** on or off in a copy switches the task to that copy too. Installing the app keeps the task as it is when the app was used before.
 - **Run as Administrator** checkbox (mirrors the tray menu's toggle). When enabled, the app relaunches elevated and future logins start elevated automatically. When disabled, the app relaunches without elevation. Changes are applied on **OK**; closing with X or Escape discards. See [Troubleshooting](#minimizing-fails-on-certain-windows-elevation-mismatch) for when you'd want this.
 - Clickable GitHub URL.
-- **Light / Dark theme toggle** — a pill in the top-right corner showing ☀ and ☾ side by side; the active mode's glyph is in color, the other greyed out. Click a glyph to pick that mode, or the pill background to flip — dialog body and OS title bar re-style live without reopen. Fresh installs default to your current Windows Apps theme.
+- **Light / Dark theme toggle** — a pill in the top-right corner showing ☀ and ☾ side by side; the active mode's glyph is in color, the other grayed out. Click a glyph to pick that mode — every open dialog's body and OS title bar re-style live without reopen. Fresh installs default to your current Windows Apps theme.
 - Pulsing blue update dot to the left of the theme toggle when a newer version is available — click it to review what changed and choose whether to update. The same blue dot also appears on the always-visible tray icon.
 
 ## Known limitations
@@ -126,7 +126,7 @@ The dump contains window class, title, process name + path, position, Win32 styl
 
 ## Build from source
 
-The repo vendors all build-time binaries under `dependencies/`, so **no AutoHotkey install is required** — a fresh clone can build the full Velopack release artifacts from source.
+The repo vendors all build-time binaries under `dependencies/`, so **no AutoHotkey install is required**. The Velopack CLI is pinned in `dotnet-tools.json` and fetched from NuGet by the build.
 
 ```powershell
 .\build.ps1
@@ -143,7 +143,7 @@ The release version lives in two places that must match: `$Version` in `build.ps
 Requirements:
 - Windows PowerShell 5.1+ (ships with Windows 10/11) or PowerShell 7+.
 - .NET 10 SDK (to compile the `updater-helper` companion .exe and to host the project-pinned `vpk` Velopack CLI).
-- Nothing else — AutoHotkey runtime + Ahk2Exe + the Velopack runtime stub all vendored.
+- Internet access for the first build (NuGet packages). The AutoHotkey runtime and Ahk2Exe are vendored.
 
 See [`dependencies/README.md`](dependencies/README.md) for what's vendored, version pins, and the refresh procedure.
 
@@ -152,7 +152,7 @@ See [`dependencies/README.md`](dependencies/README.md) for what's vendored, vers
 ```
 minimize-to-tray.ahk    The script (AutoHotkey v2)
 build.ps1               Build chain: Ahk2Exe -> dotnet publish -> vpk pack
-updater-helper/         .NET 10 Velopack update bridge (CLI: `check`, `update`)
+updater-helper/         .NET 10 Velopack update bridge (CLI: `check`, `download`, `apply`)
 dotnet-tools.json       Project-pinned vpk (Velopack CLI)
 assets/                 App icon (.ico, .png) + source materials
 dependencies/           Vendored build-time binaries (AHK runtime + Ahk2Exe)

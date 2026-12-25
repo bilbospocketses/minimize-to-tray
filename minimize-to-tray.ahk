@@ -60,7 +60,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.34"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.35"       ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -156,7 +156,7 @@ MButton::MinimizeUnderCursor()
 ; Velopack lifecycle hook handler. Velopack invokes our main exe with
 ;   --veloapp-install <ver>     first run after install
 ;   --veloapp-updated <ver>     first run after update
-;   --veloapp-obsoleted <ver>   last run before being replaced by an update
+;   --veloapp-obsolete <ver>    last run before being replaced by an update
 ;   --veloapp-uninstall         last run before uninstall
 ; The .NET SDK's VelopackApp.Build().Run() handles these automatically, but our
 ; main exe is native AHK-compiled. We have to do it ourselves: detect any
@@ -169,9 +169,13 @@ for arg in A_Args {
         ; from the Windows Apps theme, and set a first-run marker so the normal-
         ; launch path that follows will surface the About dialog once (giving the
         ; user a chance to opt out of Run-on-login immediately).
-        CreateOrUpdateScheduledTask(0)
-        try RegWrite(ReadWindowsAppsTheme(), "REG_SZ", APP_REG_KEY, APP_THEME_REG_VALUE)
-        try RegWrite(1, "REG_DWORD", APP_REG_KEY, FIRST_RUN_PENDING_REG_VALUE)
+        ; Running Setup again over an install fires this hook too: a stored theme means
+        ; the user already has settings, which stay as they are.
+        if (ReadRegistryTheme() == "") {
+            CreateOrUpdateScheduledTask(0)
+            try RegWrite(ReadWindowsAppsTheme(), "REG_SZ", APP_REG_KEY, APP_THEME_REG_VALUE)
+            try RegWrite(1, "REG_DWORD", APP_REG_KEY, FIRST_RUN_PENDING_REG_VALUE)
+        }
         ExitApp 0
     }
     if (arg = "--veloapp-uninstall") {
@@ -364,12 +368,13 @@ Initialize() {
 
     ; Resolve a path to the app PNG (used in the About dialog).
     ; - Raw .ahk: the source file in assets/.
-    ; - Compiled .exe: extract once to %TEMP% via FileInstall (Ahk2Exe embeds the file).
+    ; - Compiled .exe: a file in %TEMP%, which FileInstall (Ahk2Exe embeds the file) writes each
+    ;   time the image is needed: Windows cleans that folder while the app runs, and an older
+    ;   copy may be damaged or of another version. Keep FileInstall first on its line: Ahk2Exe
+    ;   skips "try FileInstall(...)" without a word.
     global appImagePath
     if (A_IsCompiled) {
         appImagePath := A_Temp "\minimize-to-tray-app.png"
-        if (!FileExist(appImagePath))
-            FileInstall("assets\app.png", appImagePath, true)
     } else {
         appImagePath := A_ScriptDir "\assets\app.png"
     }
@@ -378,8 +383,6 @@ Initialize() {
     global appUpdateIconPath
     if (A_IsCompiled) {
         appUpdateIconPath := A_Temp "\minimize-to-tray-app-update.ico"
-        if (!FileExist(appUpdateIconPath))
-            FileInstall("assets\app-update.ico", appUpdateIconPath, true)
     } else {
         appUpdateIconPath := A_ScriptDir "\assets\app-update.ico"
     }
@@ -896,7 +899,11 @@ ToggleTheme(*) {
     }
     ; Update process-level preferred app mode for any new windows / controls.
     ApplyAppDarkMode(themeState)
+    ; Each of these does nothing while its dialog is closed.
     ApplyThemeToAbout()
+    ApplyThemeToUpdateDialog()
+    ApplyThemeToRescue()
+    ApplyThemeToExitDialog()
 }
 
 SetTheme(target, *) {
@@ -1013,7 +1020,6 @@ RenderThemePill(pillCtrl, themeName) {
 ShowAbout(*) {
     global aboutGui, aboutDot, pulseTimer, APP_VERSION, UpdateAvailable, UpdateVersion
     global aboutThemePill, aboutThemeSun, aboutThemeMoon, aboutControlRefs, themeState
-    aboutControlRefs := Map()
 
     ; If a previous About is still showing, just bring it forward.
     if (aboutGui && IsObject(aboutGui)) {
@@ -1023,6 +1029,7 @@ ShowAbout(*) {
         }
     }
 
+    aboutControlRefs := Map()
     aboutGui := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "About minimize-to-tray")
     ; MarginX is small here only so AutoSize doesn't pad the dot (the rightmost
     ; control) far from the dialog's right edge. All other controls use explicit
@@ -1053,8 +1060,11 @@ ShowAbout(*) {
     titleY := imgCenterY - 19   ; tuned so title baseline + version sit centered
 
     ; App image (now horizontally centered with the title block as one group)
+    if (A_IsCompiled)
+        try
+            FileInstall("assets\app.png", appImagePath, true)
     if (FileExist(appImagePath))
-        aboutGui.Add("Picture", Format("x{1} y{2} w{3} h{3}", imgX, imgY, imgSize), appImagePath)
+        try aboutGui.Add("Picture", Format("x{1} y{2} w{3} h{3}", imgX, imgY, imgSize), appImagePath)   ; throws for a damaged file
 
     aboutGui.SetFont("s16 Bold c000000", "Segoe UI")
     aboutControlRefs["title"] := aboutGui.Add("Text", Format("x{1} y{2} w{3} Center", textStartX, titleY, textBlockW), "minimize-to-tray")
@@ -1209,6 +1219,13 @@ CloseAbout() {
     aboutControlRefs := ""
 }
 
+ThemeHalfTip(half) {
+    ; Each half of the pill selects its own mode, so the one already on does nothing.
+    global themeState
+    name := (half = "light") ? "Light" : "Dark"
+    return (themeState = half) ? name " theme (on)" : "Switch to " name " theme"
+}
+
 UpdateAboutHoverTooltips() {
     ; Single polling routine for all About-dialog hover tooltips. Tracks which
     ; control (if any) the cursor is over; shows the matching tooltip; dismisses
@@ -1216,7 +1233,7 @@ UpdateAboutHoverTooltips() {
     ; controls don't fire MouseEnter events, so we sample MouseGetPos at 100ms.
     global aboutGui, aboutDot, aboutThemePill, aboutThemeSun, aboutThemeMoon
     global UpdateAvailable, UpdateVersion, themeState
-    static showing := ""   ; "" | "dot" | "theme"
+    static showing := ""   ; "" | "dot" | the theme half's tooltip text
 
     if (!aboutGui || !IsObject(aboutGui)) {
         if (showing != "") {
@@ -1236,10 +1253,10 @@ UpdateAboutHoverTooltips() {
     target := ""
     if (UpdateAvailable && IsObject(aboutDot) && ctrlHwnd == aboutDot.Hwnd) {
         target := "dot"
-    } else if ((IsObject(aboutThemePill) && ctrlHwnd == aboutThemePill.Hwnd)
-            || (IsObject(aboutThemeSun)  && ctrlHwnd == aboutThemeSun.Hwnd)
-            || (IsObject(aboutThemeMoon) && ctrlHwnd == aboutThemeMoon.Hwnd)) {
-        target := "theme"
+    } else if (IsObject(aboutThemeSun) && ctrlHwnd == aboutThemeSun.Hwnd) {
+        target := ThemeHalfTip("light")
+    } else if (IsObject(aboutThemeMoon) && ctrlHwnd == aboutThemeMoon.Hwnd) {
+        target := ThemeHalfTip("dark")
     }
 
     if (target = showing)
@@ -1254,9 +1271,8 @@ UpdateAboutHoverTooltips() {
           . "Middle-click title bar`n"
           . "minimizes focused window to tray"
         )
-    } else if (target = "theme") {
-        otherTheme := (themeState = "light") ? "Dark" : "Light"
-        ToolTip("Switch to " otherTheme " theme")
+    } else if (target != "") {
+        ToolTip(target)
     } else {
         ToolTip()
     }
@@ -1305,7 +1321,7 @@ CheckUpdatesPeriodically() {
 }
 
 CheckForUpdateAsync() {
-    global UpdateAvailable, UpdateVersion, UpdateNotes, A_IsCompiled, DevSimulateUpdate
+    global UpdateAvailable, UpdateVersion, UpdateNotes, DevSimulateUpdate
 
     ; Once an update is already known, skip re-checking: opening About no longer
     ; re-runs a check, and the 5-min watcher stops making redundant network calls
@@ -1329,43 +1345,64 @@ CheckForUpdateAsync() {
     ; Only check when running as compiled exe inside a Velopack install
     if (!A_IsCompiled)
         return
+    RunUpdateHelper("check", "", OnUpdateChecked)
+}
 
+RunUpdateHelper(command, extraArgs, onDone) {
+    ; Run updater-helper.exe without waiting for it. onDone gets { status, version, text } once
+    ; it has exited (the statuses are listed at the top of updater-helper/Program.cs). Waiting
+    ; here instead would freeze every hotkey, tray click and middle-click for as long as the
+    ; network takes. Returns false when the helper is missing or will not start. A command
+    ; that is still running is not started again: its answer serves this request too.
+    global APP_DATA_DIR
+    static running := Map()
     helperPath := A_ScriptDir "\updater-helper.exe"
+    if (running.Has(command))
+        return true
     if (!FileExist(helperPath))
+        return false
+    resultFile := APP_DATA_DIR "\update-" command ".txt"
+    try DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
+    try FileDelete(resultFile)
+    try
+        Run(Format('"{1}" {2} "{3}" {4}', helperPath, command, resultFile, extraArgs), , "Hide", &pid)
+    catch
+        return false
+    running[command] := true
+    SetTimer(Poll, 250)
+    return true
+
+    Poll() {
+        if (ProcessExist(pid))
+            return
+        SetTimer(, 0)
+        running.Delete(command)
+        raw := ""
+        try raw := FileRead(resultFile, "UTF-8")
+        try FileDelete(resultFile)
+        onDone(ParseHelperResult(raw))
+    }
+}
+
+ParseHelperResult(raw) {
+    ; Line 1 = status, line 2 = version, the rest = release notes or an error message.
+    parts := StrSplit(StrReplace(raw, "`r`n", "`n"), "`n", , 3)
+    return { status:  (parts.Length >= 1 && parts[1] != "") ? parts[1] : "error"
+           , version: (parts.Length >= 2) ? parts[2] : ""
+           , text:    (parts.Length >= 3) ? Trim(parts[3], " `t`n") : "" }
+}
+
+OnUpdateChecked(result) {
+    global UpdateAvailable, UpdateVersion, UpdateNotes
+    if (UpdateAvailable || result.status != "ok" || result.version == "" || result.version = APP_VERSION)
         return
-
-    try {
-        shell := ComObject("WScript.Shell")
-        exec := shell.Exec(Format('"{1}" check', helperPath))
-        exec.StdIn.Close()
-        raw := exec.StdOut.ReadAll()
-        exitCode := exec.ExitCode
-    } catch as err {
-        return  ; helper failed; silently swallow
-    }
-
-    ; Contract with updater-helper check: line 1 = version, everything after the
-    ; first newline = the notes blob. Normalize CRLF->LF first so the split is
-    ; line-ending agnostic.
-    raw := StrReplace(raw, "`r`n", "`n")
-    nlPos := InStr(raw, "`n")
-    if (nlPos) {
-        verLine := Trim(SubStr(raw, 1, nlPos - 1), " `t`n")
-        notesBlob := Trim(SubStr(raw, nlPos + 1), " `t`n")
-    } else {
-        verLine := Trim(raw, " `t`n")
-        notesBlob := ""
-    }
-
-    if (exitCode == 0 && verLine != "" && verLine != APP_VERSION) {
-        UpdateAvailable := true
-        UpdateVersion := verLine
-        UpdateNotes := notesBlob
-        ; v1.0.5: if About is currently open, inject the dot live so the user
-        ; sees it without having to close + reopen the dialog.
-        AddUpdateDotToAbout()
-        SetTrayIconForUpdateState()
-    }
+    UpdateAvailable := true
+    UpdateVersion := result.version
+    UpdateNotes := result.text
+    ; v1.0.5: if About is currently open, inject the dot live so the user
+    ; sees it without having to close + reopen the dialog.
+    AddUpdateDotToAbout()
+    SetTrayIconForUpdateState()
 }
 
 AddUpdateDotToAbout() {
@@ -1520,16 +1557,53 @@ CloseUpdateDialog() {
 }
 
 UpdateNowFromDialog() {
-    ; The actual Velopack apply path, unchanged from the old OnClickUpdateDot:
-    ; spawn the helper to download + apply + restart, then exit so OnExit fires
-    ; and Velopack swaps the install.
-    helperPath := A_ScriptDir "\updater-helper.exe"
-    if (!FileExist(helperPath)) {
-        MsgBox("Update helper missing at: " helperPath, "minimize-to-tray", "IconX")
+    ; Download first, with the app still running: a failure then costs nothing but a message.
+    ; Only a finished download makes the app exit, for the helper to install it and restart us.
+    global updateGui, UpdateVersion
+    if (!RunUpdateHelper("download", '"' UpdateVersion '"', OnUpdateDownloaded)) {
+        MsgBox("The update helper could not be started:`n" A_ScriptDir "\updater-helper.exe"
+             , "minimize-to-tray", "IconX Owner" updateGui.Hwnd)
         return
     }
-    Run(Format('"{1}" update', helperPath))
-    ExitApp()
+    updateGui.installWanted := true
+    updateGui.btnUpdate.Text := "Downloading..."
+    updateGui.btnUpdate.Enabled := false
+}
+
+OnUpdateDownloaded(result) {
+    global updateGui, UpdateVersion, UpdateNotes
+    if (!IsObject(updateGui) || !updateGui.HasProp("installWanted"))
+        return      ; closed with Later while downloading: do not restart the app unasked
+    if (result.status == "ok") {
+        try
+            Run(Format('"{1}" apply {2}', A_ScriptDir "\updater-helper.exe", ProcessExist()), , "Hide")
+        catch as e {
+            UpdateFailed("The update was downloaded, but could not be installed.", e.Message)
+            return
+        }
+        ExitApp()
+    }
+    if (result.status == "newer") {
+        ; Never install a release whose notes the user has not seen.
+        UpdateVersion := result.version
+        UpdateNotes := result.text
+        CloseUpdateDialog()
+        ShowUpdateDialog()
+        MsgBox("Version " UpdateVersion " came out in the meantime. Its release notes are shown now."
+             , "minimize-to-tray", "Iconi Owner" updateGui.Hwnd)
+        return
+    }
+    UpdateFailed("The update could not be downloaded."
+               , result.status == "none" ? "This release is no longer available."
+               : result.text != "" ? result.text : "The update helper ended without an answer.")
+}
+
+UpdateFailed(what, why) {
+    global updateGui
+    updateGui.btnUpdate.Text := "&Update now"
+    updateGui.btnUpdate.Enabled := true
+    MsgBox(what " minimize-to-tray keeps running as it is.`n`n" why
+         , "minimize-to-tray", "Icon! Owner" updateGui.Hwnd)
 }
 
 ;==============================================================================
@@ -2119,8 +2193,11 @@ OnTaskbarCreated(wParam, lParam, msg, hwnd) {
 ; when an update is available, otherwise the normal app icon.
 SetTrayIconForUpdateState() {
     global UpdateAvailable, appUpdateIconPath, BASE_ICON_TIP
-    if (UpdateAvailable && appUpdateIconPath != "" && FileExist(appUpdateIconPath)) {
-        try TraySetIcon(appUpdateIconPath)
+    if (A_IsCompiled)
+        try
+            FileInstall("assets\app-update.ico", appUpdateIconPath, true)
+    if (UpdateAvailable) {
+        try TraySetIcon(appUpdateIconPath)   ; without the file only the dot is missing
         ; Tooltip explains the blue dot.
         try A_IconTip := "minimize-to-tray`n"
                        . "** Update available - click the icon for details **`n"
@@ -3059,27 +3136,55 @@ CloseRescue() {
 ;   #132 ShouldAppsUseDarkMode (returns BOOL)
 ;   #133 AllowDarkModeForWindow(hwnd, allow)
 ;   #135 SetPreferredAppMode(mode)   ; 1=AllowDark, 2=ForceDark, 3=ForceLight, 4=Max
+;        On Windows 10 1809 this is AllowDarkModeForApp(allow): see AppDarkModeValue
+;   #136 FlushMenuThemes()           ; menus keep the colors they were first drawn in without it
 ;   #138 ShouldSystemUseDarkMode (returns BOOL)
 ;==============================================================================
 
+WindowsBuild() => Integer(StrSplit(A_OSVersion, ".")[3])
+
+UxthemeOrdinal(ordinal, build := 0) {
+    ; Address of an unnamed uxtheme export, or 0. DllCall("uxtheme\#135") does not work: it
+    ; looks for a function NAMED "#135". GetProcAddress takes the bare number instead.
+    ; Before Windows 10 1809 these numbers are missing or belong to other functions.
+    static addresses := Map()
+    if ((build ? build : WindowsBuild()) < 17763)
+        return 0
+    if (!addresses.Has(ordinal)) {
+        lib := DllCall("LoadLibraryW", "Str", "uxtheme.dll", "Ptr")
+        addresses[ordinal] := lib ? DllCall("GetProcAddress", "Ptr", lib, "Ptr", ordinal, "Ptr") : 0
+    }
+    return addresses[ordinal]
+}
+
+AppDarkModeValue(themeStateLocal, build) {
+    ; What ordinal 135 takes: yes or no on Windows 10 1809, a mode since 1903 (build 18362).
+    dark := (themeStateLocal = "dark")
+    if (build < 18362)
+        return dark ? 1 : 0
+    return dark ? 2 : 3     ; 2=ForceDark, 3=ForceLight
+}
+
 ApplyAppDarkMode(themeStateLocal) {
-    ; Process-level mode. Affects controls created AFTER this call. Call once at
-    ; startup and again on every theme toggle.
-    mode := (themeStateLocal = "dark") ? 2 : 3   ; 2=ForceDark, 3=ForceLight
-    try DllCall("uxtheme\#135", "Int", mode, "CDecl Int")
+    ; Process-level mode. Affects menus, and controls created AFTER this call. Call once at
+    ; startup and again on every theme toggle. An error here must not cut the startup short.
+    if (fn := UxthemeOrdinal(135))
+        try DllCall(fn, "Int", AppDarkModeValue(themeStateLocal, WindowsBuild()), "Int")
+    if (fn := UxthemeOrdinal(136))
+        try DllCall(fn)
 }
 
 ApplyDarkModeToGui(guiObj, themeStateLocal) {
     ; Window-level + per-control theme application. Used for live theme toggling on
     ; already-created Gui windows. Calls AllowDarkModeForWindow on the top-level, then
-    ; SetWindowTheme("DarkMode_Explorer" or "Explorer") on each child control. Wrapped
-    ; in try blocks because uxtheme ordinals can fail silently on unsupported Win10
-    ; builds without taking down the rest of the theme apply.
+    ; SetWindowTheme("DarkMode_Explorer" or "Explorer") on each child control. Each call has
+    ; its own try, so that one failing leaves the rest of the theme applied.
     if (!IsObject(guiObj))
         return
 
     allow := (themeStateLocal = "dark") ? 1 : 0
-    try DllCall("uxtheme\#133", "Ptr", guiObj.Hwnd, "Int", allow, "CDecl Int")
+    if (fn := UxthemeOrdinal(133))
+        try DllCall(fn, "Ptr", guiObj.Hwnd, "Int", allow, "Int")
 
     themeClass := (themeStateLocal = "dark") ? "DarkMode_Explorer" : "Explorer"
     for hwndKey, ctrl in guiObj {
@@ -3117,7 +3222,9 @@ ConfirmExitFromMenu(*) {
     }
 
     ; If a dialog is already open (double-click race), focus it instead of duplicating.
+    countText := "You have " totalWindows " app window" (totalWindows == 1 ? "" : "s") " hidden in the tray."
     if (IsObject(exitGui)) {
+        try exitGui.txtCount.Text := countText
         try exitGui.Show()
         return
     }
@@ -3129,7 +3236,6 @@ ConfirmExitFromMenu(*) {
     exitGui.MarginY := 16
     exitGui.SetFont("s10", "Segoe UI")
 
-    countText := "You have " totalWindows " app window" (totalWindows == 1 ? "" : "s") " hidden in the tray."
     txtCount := exitGui.AddText("xm w432", countText)
     bodyText := "Restore all before exiting or leave hidden? Hidden apps can't be recovered after log off or restart."
     txtBody := exitGui.AddText("xm w432", bodyText)

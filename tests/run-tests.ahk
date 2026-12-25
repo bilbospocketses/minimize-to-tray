@@ -58,6 +58,17 @@ T_RunAll() {
         Test_MissingGroupIconIsAddedAgain,
         Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
+        Test_ReopeningAboutKeepsItsThemeControls,
+        Test_AboutOpensWithADamagedImage,
+        Test_ThemeSwitchReachesEveryOpenDialog,
+        Test_ThemePillTooltips,
+        Test_DarkModeFunctionsAreFound,
+        Test_DarkModeValueFitsTheWindowsBuild,
+        Test_ExitDialogCountIsCurrent,
+        Test_HelperResultIsParsed,
+        Test_UpdateNoticeWithoutTheIconFile,
+        Test_UpdateResultOnlyActsWhenAsked,
+        Test_UpdateHelperThatCannotStartKeepsTheApp,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -609,4 +620,137 @@ Test_IconExtractionDoesNotLeak() {
         DllCall("DestroyIcon", "Ptr", h)
     }
     Check(count() - before < 30, "USER objects grew by " (count() - before) " over 60 extractions")
+}
+
+Test_ReopeningAboutKeepsItsThemeControls() {
+    ShowAbout()
+    n := aboutControlRefs.Count
+    ShowAbout()
+    Check(n > 0, "test setup: no controls recorded")
+    Eq(aboutControlRefs.Count, n, "controls the theme switch can reach after opening About twice")
+    CloseAbout()
+}
+Test_AboutOpensWithADamagedImage() {
+    global appImagePath
+    image := appImagePath
+    appImagePath := T_SANDBOX "\empty.png"
+    FileAppend("", appImagePath)
+    try {
+        ShowAbout()
+        Check(DllCall("IsWindowVisible", "Ptr", aboutGui.Hwnd), "About is not on screen")
+        Check(IsObject(aboutThemePill), "About was not built to the end")
+    } finally {
+        appImagePath := image
+        CloseAbout()
+    }
+}
+Test_ThemeSwitchReachesEveryOpenDialog() {
+    global UpdateVersion := "9.9.9"
+    before := themeState
+    w := Victim("plain", 100, 100, "mtt themed rescue", "mtt themed exit")
+    T_Orphan([w[1]])
+    HideAndStash(w[2])
+    ShowUpdateDialog()
+    ConfirmExitFromMenu()
+    ToggleTheme()
+    want := GetThemePalette(themeState).bg
+    Check(themeState != before, "test setup: theme did not change")
+    Eq(updateGui.BackColor, want, "update dialog background")
+    Eq(exitGui.BackColor, want, "exit dialog background")
+    Eq(rescueGui.BackColor, want, "rescue dialog background")
+    ToggleTheme()
+    CloseRescue()
+    CloseUpdateDialog()
+    CloseExitDialog()
+}
+Test_ThemePillTooltips() {
+    other := (themeState = "light") ? "dark" : "light"
+    Check(InStr(ThemeHalfTip(themeState), "(on)"), "active half: " ThemeHalfTip(themeState))
+    Check(InStr(ThemeHalfTip(other), "Switch to " other), "inactive half: " ThemeHalfTip(other))
+}
+Test_DarkModeFunctionsAreFound() {
+    ; Windows has them since build 17763; before that the app must not look for them.
+    ; The build is read here on its own, so that a wrong WindowsBuild() cannot hide itself.
+    RegExMatch(A_OSVersion, "^\d+\.\d+\.(\d+)$", &version)
+    build := Integer(version[1])
+    Eq(WindowsBuild(), build, "WindowsBuild() for " A_OSVersion)
+    wanted := (build >= 17763)
+    for ordinal, name in Map(133, "AllowDarkModeForWindow", 135, "SetPreferredAppMode", 136, "FlushMenuThemes") {
+        Eq(UxthemeOrdinal(ordinal) ? 1 : 0, wanted, name " found on build " build)
+        Eq(UxthemeOrdinal(ordinal, 17762), 0, name " on build 17762")
+        if (wanted)     ; on an older Windows these numbers may belong to other functions
+            Check(UxthemeOrdinal(ordinal, 17763), name " not found on build 17763")
+    }
+}
+Test_DarkModeValueFitsTheWindowsBuild() {
+    for build, expected in Map(17763, "1 0", 18361, "1 0", 18362, "2 3", 26100, "2 3")
+        Eq(AppDarkModeValue("dark", build) " " AppDarkModeValue("light", build), expected, "dark and light on build " build)
+}
+Test_ExitDialogCountIsCurrent() {
+    w := Victim("plain", 100, 100, "mtt count 1", "mtt count 2")
+    HideAndStash(w[1])
+    ConfirmExitFromMenu()
+    HideAndStash(w[2])
+    ConfirmExitFromMenu()
+    Check(InStr(exitGui.txtCount.Text, "2 app windows"), "text: " exitGui.txtCount.Text)
+    CloseExitDialog()
+}
+Test_HelperResultIsParsed() {
+    r := ParseHelperResult("ok`n1.2.3`n### Fixed`n- a " Chr(0x2192) " b`n")
+    Eq(r.status, "ok", "status")
+    Eq(r.version, "1.2.3", "version")
+    Eq(r.text, "### Fixed`n- a " Chr(0x2192) " b", "text")
+    Eq(ParseHelperResult("none`n`n").status, "none", "status without a release")
+    Eq(ParseHelperResult("").status, "error", "status of a helper that died")
+}
+Test_UpdateNoticeWithoutTheIconFile() {
+    ; The icon with the dot lies in the temp folder, which Windows cleans while the app runs.
+    global UpdateAvailable, appUpdateIconPath
+    icon := appUpdateIconPath
+    appUpdateIconPath := T_SANDBOX "\no-such-icon.ico"
+    UpdateAvailable := true
+    try {
+        SetTrayIconForUpdateState()
+        Check(InStr(A_IconTip, "Update available"), "tooltip: <" A_IconTip ">")
+    } finally {
+        appUpdateIconPath := icon
+        UpdateAvailable := false
+        SetTrayIconForUpdateState()
+    }
+}
+Test_UpdateResultOnlyActsWhenAsked() {
+    ; "ok" with Update now not pressed must not restart the app. Here no helper lies beside the
+    ; tests, so a wrong restart shows a message box and the run stops making progress.
+    global UpdateVersion := "9.9.9"
+    done := { status: "ok", version: "9.9.9", text: "" }
+    OnUpdateDownloaded(done)
+    ShowUpdateDialog()
+    OnUpdateDownloaded(done)
+    Check(IsObject(updateGui), "the reopened dialog was closed")
+    CloseUpdateDialog()
+}
+Test_UpdateHelperThatCannotStartKeepsTheApp() {
+    ; No updater-helper.exe lies beside the tests.
+    global UpdateVersion := "9.9.9"
+    said := ""
+    ShowUpdateDialog()
+    updateGui.installWanted := true
+    updateGui.btnUpdate.Enabled := false
+    SetTimer(AnswerMessage, 50)
+    try {
+        OnUpdateDownloaded({ status: "ok", version: "9.9.9", text: "" })
+        Check(InStr(said, "could not be installed"), "message: <" said ">")
+        Eq(updateGui.btnUpdate.Enabled, 1, "Update now can be pressed")
+    } finally {
+        SetTimer(AnswerMessage, 0)
+        CloseUpdateDialog()
+    }
+
+    AnswerMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            SetTimer(AnswerMessage, 0)
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
 }

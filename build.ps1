@@ -27,8 +27,8 @@
     section for the version).
 
 .PARAMETER SkipHelper
-    Skip the updater-helper publish step (useful for iterating on AHK changes
-    without re-publishing the helper, which adds ~10-15 seconds).
+    Skip the updater-helper publish step and reuse the helper the last full build
+    left in updater-helper/bin/publish (useful for iterating on AHK changes).
 
 .NOTES
     Output (dist/): minimize-to-tray-win-Setup.exe + minimize-to-tray-win-Portable.zip
@@ -37,7 +37,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.34',
+    [string]$Version = '1.0.35',
     [switch]$SkipHelper
 )
 
@@ -90,7 +90,8 @@ Write-Host ('      base  : ' + $ahkStub)
 # Ahk2Exe is a GUI subsystem app; PowerShell's `&` doesn't reliably set
 # $LASTEXITCODE for GUI processes. Use Start-Process -Wait -PassThru for a
 # deterministic ExitCode, then also verify the output file exists as a backstop.
-$ahkArgs = @('/silent', '/in', $srcAhk, '/out', $mainExePath, '/icon', $icon, '/base', $ahkStub)
+# Start-Process does not quote array elements, so a path with a space needs its own quotes.
+$ahkArgs = @('/silent', '/in', "`"$srcAhk`"", '/out', "`"$mainExePath`"", '/icon', "`"$icon`"", '/base', "`"$ahkStub`"")
 $proc = Start-Process -FilePath $ahk2exe -ArgumentList $ahkArgs -Wait -PassThru -NoNewWindow
 if ($proc.ExitCode -ne 0) {
     throw "Ahk2Exe failed with exit code $($proc.ExitCode)"
@@ -113,6 +114,21 @@ foreach ($field in @('FileVersion', 'ProductVersion')) {
     }
 }
 Write-Host ('      version : ' + $mainVerInfo.FileVersion + ' (file), ' + $mainVerInfo.ProductVersion + ' (product)')
+
+# Every file the script names in a FileInstall must be inside the exe. Ahk2Exe embeds one only
+# when its line STARTS with FileInstall, and says nothing about one it skipped.
+$exeText = [System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes($mainExePath))
+$embedded = @([regex]::Matches([System.IO.File]::ReadAllText($srcAhk), 'FileInstall\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+if ($embedded.Count -eq 0) {
+    throw "No FileInstall found in $srcAhk, so the check for embedded files has nothing to check."
+}
+foreach ($file in $embedded) {
+    # The resource is named after the path, in capitals.
+    if ($exeText.IndexOf($file.ToUpperInvariant(), [System.StringComparison]::Ordinal) -lt 0) {
+        throw "$mainExeName does not contain $file. In minimize-to-tray.ahk its FileInstall must be the first word on the line."
+    }
+}
+Write-Host ('      embedded: ' + ($embedded -join ', '))
 
 # ---- Stage 2: dotnet publish updater-helper --------------------------------
 $helperExeName = 'updater-helper.exe'
@@ -152,6 +168,10 @@ if ($SkipHelper.IsPresent) {
         throw "dotnet publish completed but $built does not exist."
     }
     Copy-Item $built $helperExePath -Force
+    # Kept for -SkipHelper
+    $reuseDir = Join-Path $repoRoot 'updater-helper\bin\publish'
+    New-Item -ItemType Directory -Force -Path $reuseDir | Out-Null
+    Copy-Item $built $reuseDir -Force
     # Discard .pdb and the intermediate publish folder
     Remove-Item -Recurse -Force $helperOutDir
 }
@@ -173,7 +193,7 @@ Write-Host ('      icon    : ' + $icon)
 # written OUTSIDE $stagingDir on purpose -- staging is the --packDir, so anything in it
 # would get bundled into the app.
 $changelogPath = Join-Path $repoRoot 'CHANGELOG.md'
-$changelogText = Get-Content -LiteralPath $changelogPath -Raw
+$changelogText = Get-Content -LiteralPath $changelogPath -Raw -Encoding UTF8
 $notesPattern  = "(?ms)^## \[$([regex]::Escape($Version))\][^\n]*\n(.+?)(?=^## \[|\z)"
 $notesMatch    = [regex]::Match($changelogText, $notesPattern)
 if (-not $notesMatch.Success) {
@@ -186,6 +206,10 @@ Write-Host ('      notes   : ' + $notesFile.FullName + ' (' + (($releaseNotes -s
 
 Push-Location $repoRoot
 try {
+    & dotnet tool restore
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet tool restore failed with exit code $LASTEXITCODE"
+    }
     & dotnet vpk pack `
         --packId      $packId `
         --packTitle   $packTitle `
