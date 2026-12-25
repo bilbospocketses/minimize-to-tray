@@ -36,14 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - uninstalling with windows in the tray. The uninstaller now shows them first;
   - restoring a window from its tray icon at the very moment it was being hidden;
   - starting the app after a crash while another program, such as a virus scanner, held the file that lists the hidden windows;
-  - *Leave Hidden* when the record of hidden windows could not be written. Those windows are now shown instead.
+  - *Leave Hidden* when the record of hidden windows could not be written. Those windows are now shown instead;
+  - running an installed and a portable copy at the same time. Each removed the other's windows from the list of hidden windows.
+- **The app starts normally after a crash when Windows uses another calendar**, such as the Persian or the Hijri one. The time of each hidden window was written in that calendar and could not be read back.
 - **The desktop, the taskbar and the app's own dialogs can no longer be minimized to the tray** with `Win+Shift+Z` or middle-click.
 - **The tray menu lists every window.** Windows with the same title shared one entry, so only one could be picked. An `&` in a title is now shown.
 - **A window is counted once**, also when its app showed it again by itself before it was minimized a second time. Windows that close while the rescue dialog is open no longer leave a dead tray entry.
 - **A window that refuses to hide no longer gets a tray icon.** A notification explains it instead.
 - **Restore All no longer stops with an error** when a window closes while it runs.
 - **Starting or uninstalling the app while it runs as administrator works.** Windows blocked the request to close the running copy, which ended in a "Could not close the previous instance" prompt. If the running copy still does not close, a message says what to do.
-- **Run on login shows what is really set.** The checkbox changed even when Windows refused the change. A login task that points at a copy of the app that was moved or replaced is now repaired at startup.
+- **Run on login shows what is really set.** The checkbox changed even when Windows refused the change. A login task whose copy of the app was moved or deleted is now repaired at startup. A task that starts another copy that still exists is left alone, also when the app runs as administrator or is uninstalled.
 - **No endless restarts** when *Run as Administrator* is on and Windows does not grant elevation.
 - **A per-app tray icon that Windows dropped comes back** within 30 seconds, not only when the app's own icon was lost too.
 - **`tray-diag.log` is capped** at 1 MB plus one older file. It grew by about 50 MB a year.
