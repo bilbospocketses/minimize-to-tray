@@ -1,5 +1,6 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off     ; ReplaceRunningCopy() does it
+#WinActivateForce       ; otherwise WinActivate presses Alt when Windows refuses the front at first
 Persistent
 SetWorkingDir(A_ScriptDir)
 
@@ -1989,7 +1990,60 @@ HideAndStash(hwnd) {
     }
     if (!DllCall("IsWindow", "Ptr", hwnd))
         UntrackWindow(hwnd)     ; closed while being hidden
+    else
+        GiveFrontAway(hwnd)
     UpdateGroupTooltip(procName)
+}
+
+GiveFrontAway(hwnd) {
+    ; Windows leaves a hidden window in front, and the keyboard with it: what the user types would
+    ; go to a program nobody sees. The next window gets the front, as after a normal minimize, or
+    ; the desktop when there is none or it does not take it.
+    if (!InFrontButHidden(hwnd))
+        return
+    asked := ""
+    ; WinActivate does not get the front away from a program that froze a moment ago.
+    AskWindow(hwnd, 0, 0, 200, &late)           ; WM_NULL
+    for target in [NextWindow(hwnd), DllCall("GetShellWindow", "Ptr")] {
+        if (!target || !InFrontButHidden(hwnd))
+            continue
+        asked .= (asked == "" ? "" : ", then ") . (A_Index = 1 ? "the next window hwnd=" : "the desktop hwnd=") . target
+        if (late)
+            DllCall("SetForegroundWindow", "Ptr", target)
+        else
+            try WinActivate("ahk_id " target)
+        since := A_TickCount
+        while (InFrontButHidden(hwnd) && A_TickCount - since < 200)
+            Sleep(10)
+    }
+    DiagLog("FRONT the hidden window hwnd=" hwnd " was in front; asked: " (asked == "" ? "nobody" : asked)
+        . "; in front afterwards hwnd=" DllCall("GetForegroundWindow", "Ptr"))
+}
+
+InFrontButHidden(hwnd) => DllCall("GetForegroundWindow", "Ptr") == hwnd && !DllCall("IsWindowVisible", "Ptr", hwnd)
+
+NextWindow(hwnd) {
+    ; The first window in Windows' own order that the user can see and work in, or 0. Also 0 when its
+    ; program does not answer: WinActivate would wait for it, without an end.
+    static GWL_EXSTYLE := -20, WS_EX_TOOLWINDOW := 0x80, WS_EX_NOACTIVATE := 0x08000000, DWMWA_CLOAKED := 14
+    for next in WinGetList() {
+        cloaked := 0, cls := ""
+        ; Not to work in: a menu or a tooltip in a window of its own, as Explorer has them (this class),
+        ; and a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE).
+        try cls := WinGetClass("ahk_id " next)
+        if (next = hwnd || HideRequestRefusal(next) != "" || DllCall("IsIconic", "Ptr", next)
+            || cls == "Xaml_WindowedPopupClass"
+            || DllCall("GetWindowLongW", "Ptr", next, "Int", GWL_EXSTYLE, "UInt") & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
+            continue
+        DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", next, "UInt", DWMWA_CLOAKED, "UInt*", &cloaked, "UInt", 4)
+        if (cloaked)            ; on another virtual desktop, or a Store app that waits in the background
+            continue
+        if (DllCall("IsHungAppWindow", "Ptr", next))
+            return 0
+        AskWindow(next, 0, 0, 200, &late)       ; WM_NULL
+        return late ? 0 : next
+    }
+    return 0
 }
 
 IsStandIn(hwnd, &frozen := 0) {
@@ -2111,6 +2165,9 @@ RestoreWindow(procName, hwnd, &hung := false) {
     if (!ShowHiddenWindow(hwnd, &hung))
         return false
     UntrackWindow(hwnd)
+    ; First the simple way: WinActivate skips it because of #WinActivateForce, and its own way fails
+    ; when the program in front froze a moment ago.
+    DllCall("SetForegroundWindow", "Ptr", hwnd)
     try WinActivate("ahk_id " hwnd)
     return true
 }

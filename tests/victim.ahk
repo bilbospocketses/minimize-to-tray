@@ -11,7 +11,7 @@
 ;   noshow      can be hidden but refuses to be shown again
 ;   closeothers showing any window again closes all the others in this process
 ;   shell       windows of class WorkerW, like the desktop's
-;   island, frame, frame32, scaffold, nested, inside, document, ghost
+;   island, frame, frame32, scaffold, nested, inside, document, ghost, popup
 ;               windows that answer the question for the title bar as real programs do (see hitTests).
 ;               The window's properties "mtt-test-down" and "mtt-test-up" count the middle clicks on
 ;               a title bar that reach the program
@@ -41,6 +41,7 @@ global hitTests := Map(
     "nested",   { cls: "mtt-hit-test", top: 1, child: 2, onTop: 0xFFFFFFFF },
     "inside",   { cls: "mtt-hit-test", top: 1, inner: 2 },
     "document", { cls: "mtt-hit-test", top: 1, child: 2, childStyle: 0x00C00000 },     ; WS_CAPTION: several documents in one window
+    "popup",    { cls: "Xaml_WindowedPopupClass", top: 1 },      ; a menu or a tooltip in a window of its own
     "ghost",    { cls: "Ghost", top: 2 })       ; a program's own window with the class name of Windows' stand-in for a frozen one
 global hitAnswers := Map()      ; window -> its answer
 
