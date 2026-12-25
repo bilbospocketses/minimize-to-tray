@@ -59,6 +59,7 @@ T_RunAll() {
         Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
+        Test_AboutOpensWithADamagedImage,
         Test_ThemeSwitchReachesEveryOpenDialog,
         Test_ThemePillTooltips,
         Test_DarkModeFunctionsAreFound,
@@ -628,6 +629,20 @@ Test_ReopeningAboutKeepsItsThemeControls() {
     Eq(aboutControlRefs.Count, n, "controls the theme switch can reach after opening About twice")
     CloseAbout()
 }
+Test_AboutOpensWithADamagedImage() {
+    global appImagePath
+    image := appImagePath
+    appImagePath := T_SANDBOX "\empty.png"
+    FileAppend("", appImagePath)
+    try {
+        ShowAbout()
+        Check(DllCall("IsWindowVisible", "Ptr", aboutGui.Hwnd), "About is not on screen")
+        Check(IsObject(aboutThemePill), "About was not built to the end")
+    } finally {
+        appImagePath := image
+        CloseAbout()
+    }
+}
 Test_ThemeSwitchReachesEveryOpenDialog() {
     global UpdateVersion := "9.9.9"
     before := themeState
@@ -688,7 +703,8 @@ Test_HelperResultIsParsed() {
     Eq(ParseHelperResult("").status, "error", "status of a helper that died")
 }
 Test_UpdateResultOnlyActsWhenAsked() {
-    ; "ok" with Update now not pressed must not restart the app (it would end this test run).
+    ; "ok" with Update now not pressed must not restart the app. Here no helper lies beside the
+    ; tests, so a wrong restart shows a message box and the run stops making progress.
     global UpdateVersion := "9.9.9"
     done := { status: "ok", version: "9.9.9", text: "" }
     OnUpdateDownloaded(done)

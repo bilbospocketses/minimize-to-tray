@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Release safety.** The release workflow builds the version named by the tag, and stops when the source says another one. Its default token is read-only.
-- **Build.** `build.ps1` works from a folder with spaces in its path, restores its own tools, reads the changelog as UTF-8 in Windows PowerShell too, and `-SkipHelper` finds the helper of the last full build.
+- **Build.** `build.ps1` works from a folder with spaces in its path, restores its own tools, reads the changelog as UTF-8 in Windows PowerShell too, and `-SkipHelper` finds the helper of the last full build. It stops when one of the app's images did not make it into the exe.
 - **Dependabot.** A grouped actions update is no longer both merged and marked as held. Security updates that are major versions wait for a manual review, which is what already happened.
 - **Docs** corrected where they described something the app or the build does not do.
 

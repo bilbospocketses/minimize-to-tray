@@ -369,11 +369,13 @@ Initialize() {
     ; Resolve a path to the app PNG (used in the About dialog).
     ; - Raw .ahk: the source file in assets/.
     ; - Compiled .exe: extract to %TEMP% via FileInstall (Ahk2Exe embeds the file), every
-    ;   start, so a new version's image replaces an old or damaged copy.
+    ;   start, so a new version's image replaces an old or damaged copy. Keep FileInstall
+    ;   first on its line: Ahk2Exe skips "try FileInstall(...)" without a word.
     global appImagePath
     if (A_IsCompiled) {
         appImagePath := A_Temp "\minimize-to-tray-app.png"
-        try FileInstall("assets\app.png", appImagePath, true)
+        try
+            FileInstall("assets\app.png", appImagePath, true)
     } else {
         appImagePath := A_ScriptDir "\assets\app.png"
     }
@@ -382,7 +384,8 @@ Initialize() {
     global appUpdateIconPath
     if (A_IsCompiled) {
         appUpdateIconPath := A_Temp "\minimize-to-tray-app-update.ico"
-        try FileInstall("assets\app-update.ico", appUpdateIconPath, true)
+        try
+            FileInstall("assets\app-update.ico", appUpdateIconPath, true)
     } else {
         appUpdateIconPath := A_ScriptDir "\assets\app-update.ico"
     }
@@ -1061,7 +1064,7 @@ ShowAbout(*) {
 
     ; App image (now horizontally centered with the title block as one group)
     if (FileExist(appImagePath))
-        aboutGui.Add("Picture", Format("x{1} y{2} w{3} h{3}", imgX, imgY, imgSize), appImagePath)
+        try aboutGui.Add("Picture", Format("x{1} y{2} w{3} h{3}", imgX, imgY, imgSize), appImagePath)   ; throws for a damaged file
 
     aboutGui.SetFont("s16 Bold c000000", "Segoe UI")
     aboutControlRefs["title"] := aboutGui.Add("Text", Format("x{1} y{2} w{3} Center", textStartX, titleY, textBlockW), "minimize-to-tray")
@@ -1359,6 +1362,7 @@ RunUpdateHelper(command, extraArgs, onDone) {
     if (!FileExist(helperPath))
         return false
     resultFile := APP_DATA_DIR "\update-" command ".txt"
+    try DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
     try FileDelete(resultFile)
     try
         Run(Format('"{1}" {2} "{3}" {4}', helperPath, command, resultFile, extraArgs), , "Hide", &pid)

@@ -35,8 +35,9 @@ internal static class Program
     // No answer from GitHub for this long counts as offline.
     private static readonly TimeSpan CheckLimit = TimeSpan.FromMinutes(2);
 
-    // A download is given up only when it makes no progress for this long, however slow it is.
-    private static readonly TimeSpan DownloadStallLimit = TimeSpan.FromMinutes(2);
+    // A download is given up when it reports no progress for this long. Velopack reports every 3
+    // percent, about 400 KB of our package, so only a line slower than 1 KB/s is cut off.
+    private static readonly TimeSpan DownloadStallLimit = TimeSpan.FromMinutes(10);
 
     private static async Task<int> Main(string[] args)
     {
