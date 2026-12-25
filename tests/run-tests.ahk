@@ -66,6 +66,7 @@ T_RunAll() {
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
+        Test_IconThatAppearsLateIsUsed,
         Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
@@ -884,6 +885,34 @@ Test_MissingGroupIconIsAddedAgain() {
     DiagHeartbeat()     ; made for a thread of its own: it leaves Critical on
     Critical(wasCritical)
     Check(DiagProbeIconExists(scriptGuiHwnd, uid), "icon still missing after a heartbeat")
+}
+Test_IconThatAppearsLateIsUsed() {
+    ; A busy Explorer reports a failure and adds the icon all the same. Here it is there from the
+    ; start, so every try to add it fails.
+    w := Victim("plain", 100, 100, "mtt late icon")
+    uid := nextTrayUid, said := ""
+    Check(ShellNotifyAdd(uid, DllCall("LoadIconW", "Ptr", 0, "Ptr", 32512, "Ptr"), "mtt late icon"), "test setup: icon not added")
+    Check(!ShellNotifyAdd(uid, DllCall("LoadIconW", "Ptr", 0, "Ptr", 32512, "Ptr"), "mtt late icon"), "test setup: the same icon was added twice")
+    SetTimer(CloseMessage, 50)
+    try {
+        HideAndStash(w[1])
+        Eq(said, "", "message shown")
+        Eq(Visible(w[1]), 0, "visible after hide")
+        Eq(Groups.Count, 1, "tray groups")
+        ClickTray(WM_LBUTTONUP)
+        Eq(Visible(w[1]), 1, "visible after a click on the icon")
+        Eq(Groups.Count, 0, "tray groups left")
+    } finally {
+        SetTimer(CloseMessage, 0)
+        ShellNotifyDelete(uid)
+    }
+
+    CloseMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
 }
 Test_DiagLogIsCapped() {
     line := Format("{:1000}", "x") "`n", big := ""

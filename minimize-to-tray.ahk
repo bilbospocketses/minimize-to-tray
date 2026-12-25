@@ -1984,7 +1984,7 @@ RegisterTrayGroup(hwnd, procName, exePath) {
     ; Shared private helper used by HideAndStash and StashAlreadyHidden.
     ; Adds hwnd to the procName group (creating + registering tray icon if needed).
     ; Returns true on success, false if Shell_NotifyIcon registration failed.
-    global Groups, nextTrayUid
+    global Groups, nextTrayUid, scriptGuiHwnd
 
     ; Critical: two hides at once must not create two icons for one app.
     prevCritical := Critical("On")
@@ -2008,10 +2008,12 @@ RegisterTrayGroup(hwnd, procName, exePath) {
         uid := nextTrayUid
         nextTrayUid++
 
-        ok := ShellNotifyAdd(uid, hIcon, procName)
-        if (!ok) {
-            Sleep(500)
-            ok := ShellNotifyAdd(uid, hIcon, procName)
+        Loop 2 {
+            if (ok := ShellNotifyAdd(uid, hIcon, procName))
+                break
+            Sleep(500)      ; a busy Explorer can add the icon after the call has given up
+            if (ok := DiagProbeIconExists(scriptGuiHwnd, uid))
+                break
         }
         if (ok)
             Groups[procName] := { windows: [hwnd], trayUid: uid, hIcon: hIcon }
