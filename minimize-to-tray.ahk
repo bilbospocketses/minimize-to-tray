@@ -1,5 +1,5 @@
 #Requires AutoHotkey v2.0
-#SingleInstance Force
+#SingleInstance Off     ; ReplaceRunningCopy() does it
 Persistent
 SetWorkingDir(A_ScriptDir)
 
@@ -124,7 +124,8 @@ global APP_DATA_DIR        := ""
 global HIDDEN_STATE_FILE   := ""
 global HIDDEN_STATE_TMP    := ""
 global RESCUE_LOG_FILE     := ""
-global hiddenRecords       := ""   ; Array of hidden-window records once loaded (HiddenState_Records)
+global hiddenRecords       := []   ; hidden-window records (HiddenState_Records)
+global hiddenRecordsLoaded := false    ; true once hiddenRecords holds what the state file held
 global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 
 ; v1.0.7 exit flow: default-true so any non-user-initiated exit (logoff, shutdown,
@@ -161,6 +162,7 @@ MButton::MinimizeUnderCursor()
 ; main exe is native AHK-compiled. We have to do it ourselves: detect any
 ; --veloapp-* arg and exit cleanly so Velopack's installer doesn't report a
 ; timeout. On uninstall, remove the scheduled task and wipe app-scoped registry.
+ReplaceRunningCopy()
 for arg in A_Args {
     if (arg = "--veloapp-install") {
         ; Fresh install: default Run-on-login ON via scheduled task, seed Theme
@@ -223,6 +225,63 @@ MsgFilterAllowed := ""           ; TaskbarCreated UIPI-filter result (logged by 
 
 Initialize()
 
+ReplaceRunningCopy() {
+    ; One running copy per install folder: a new start asks the old copy to close, which shows
+    ; its hidden windows, and waits until it is gone.
+    global APP_DATA_DIR
+    static WM_CLOSE := 0x0010
+    ; Let a normal (non-elevated) start or uninstall close this copy when it runs elevated.
+    if (A_IsAdmin)
+        DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", A_ScriptHwnd, "UInt", WM_CLOSE, "UInt", 1, "Ptr", 0, "Int")  ; MSGFLT_ALLOW
+    Suspend(true)       ; no hotkeys before the old copy is gone; Initialize() turns them on
+
+    ; A Velopack hook has a time limit and nobody to answer a prompt, so it never waits for long.
+    isHook := false
+    for given in A_Args
+        isHook := isHook || SubStr(given, 1, 10) = "--veloapp-"
+
+    ; One new copy at a time, or two that start together would close each other. The lock goes
+    ; with the process that holds it.
+    ResolveAppDataPaths()
+    try DirCreate(APP_DATA_DIR)
+    turn := 0, waitingSince := A_TickCount
+    while (!turn) {
+        try {
+            turn := FileOpen(APP_DATA_DIR "\start.lock", "w -rwd")
+        } catch OSError as e {
+            if (e.Number != 32 || (isHook && A_TickCount - waitingSince > 10000))   ; 32 = held by another copy
+                break
+            Sleep(50)
+        }
+    }
+
+    title := WinGetTitle("ahk_id " A_ScriptHwnd)    ; the path of this program
+    old := 0
+    while (old := DllCall("FindWindowExW", "Ptr", 0, "Ptr", old, "Str", "AutoHotkey", "Str", title, "Ptr")) {
+        if (old = A_ScriptHwnd)
+            continue
+        ; Ask only once: a second request ends the old copy before it has shown every window.
+        ; It is refused at once by an elevated copy of a version before 1.0.34.
+        asked := DllCall("PostMessageW", "Ptr", old, "UInt", WM_CLOSE, "Ptr", 0, "Ptr", 0)
+        waitingSince := A_TickCount
+        while (DllCall("IsWindow", "Ptr", old)) {
+            Sleep(20)
+            if (asked && A_TickCount - waitingSince < 10000)
+                continue
+            if (isHook)
+                break 2
+            if (MsgBox("The copy of minimize-to-tray that is already running has not closed. If it runs as administrator, "
+                     . "exit it from its tray icon.`n`nKeep waiting?", "minimize-to-tray", "YesNo Icon!") = "No")
+                ExitApp
+            asked := true, waitingSince := A_TickCount
+        }
+        old := 0        ; that window is gone, so search from the start again
+        Sleep(100)      ; its process ends a moment later
+    }
+    if (turn)
+        turn.Close()
+}
+
 ShowWindowsBeforeUninstall() {
     ; The uninstaller has already killed the running app, so its windows are still hidden and
     ; nothing would be left to bring them back.
@@ -277,12 +336,6 @@ Initialize() {
         okStub := DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", scriptGuiHwnd, "UInt", WM_TASKBARCREATED, "UInt", 1, "Ptr", 0, "Int")
         MsgFilterAllowed := "main=" (okMain ? 1 : 0) " stub=" (okStub ? 1 : 0)
     }
-
-    ; Let a normal (non-elevated) instance close this one when it runs elevated. AutoHotkey's
-    ; #SingleInstance asks the old instance to exit with WM_COMMNOTIFY (0x0044), which UIPI
-    ; would drop: starting the app again, or uninstalling it, then stops at a "Could not close
-    ; the previous instance" prompt and the elevated copy keeps running.
-    DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", A_ScriptHwnd, "UInt", 0x0044, "UInt", 1, "Ptr", 0, "Int")  ; MSGFLT_ALLOW
 
     ; Hide a NAMED window on request (MTT_HIDE_HWND_NAME, wParam = the hwnd). The hotkey hides
     ; the window that is active when its handler RUNS, so a press deferred behind the Critical
@@ -423,6 +476,10 @@ Initialize() {
 
     ; OnExit cleanup
     OnExit(Cleanup)
+
+    ; From here on a hidden window is recorded, listed and shown again at exit, so hotkeys may
+    ; run (ReplaceRunningCopy suspended them).
+    Suspend(false)
 
     ; Schedule an asynchronous Velopack update check 5 seconds after start.
     ; Stub-only until updater-helper.exe is built and packaged with the app.
@@ -596,8 +653,8 @@ HandleRunAsAdminToggle(newValue) {
 }
 
 HasArg(name) {
-    for arg in A_Args {
-        if (arg = name)
+    for given in A_Args {
+        if (given = name)
             return true
     }
     return false
@@ -1737,8 +1794,12 @@ HideAndStash(hwnd) {
         ownerPid := AppPid(hwnd, pid)
         procName := ProcessGetName(ownerPid)
         appPath  := ProcessGetPath(ownerPid)
-    } catch {
-        return  ; window died or we cannot see it
+    } catch as e {
+        ; The window is gone, or Windows does not let us look at its program.
+        DiagLog("HIDE failed hwnd=" hwnd ": " e.Message)
+        if (DllCall("IsWindow", "Ptr", hwnd))
+            NotifyBlocked("another program", "hide")
+        return
     }
     title := ""
     try title := WinGetTitle("ahk_id " hwnd)
@@ -1753,6 +1814,12 @@ HideAndStash(hwnd) {
                        , appPath: appPath, title: title })
 
     try WinHide("ahk_id " hwnd)
+    if (HwndToGroup(hwnd) == "") {
+        ; Restored from the tray, or closed, between the steps above: no tray entry any more.
+        if (ShowHiddenWindow(hwnd))
+            HiddenState_Remove(hwnd)
+        return
+    }
     if (DllCall("IsWindow", "Ptr", hwnd) && DllCall("IsWindowVisible", "Ptr", hwnd)) {
         ; Windows did not let us hide it. Leave no tray entry for a window still on screen.
         UntrackWindow(hwnd)
@@ -1895,8 +1962,8 @@ UpdateGroupTooltip(procName) {
         return
     group := Groups[procName]
     n := group.windows.Length
-    tooltip := procName " (" n " window" (n == 1 ? "" : "s") ")"
-    ShellNotifyModifyTooltip(group.trayUid, group.hIcon, tooltip)
+    tip := procName " (" n " window" (n == 1 ? "" : "s") ")"
+    ShellNotifyModifyTooltip(group.trayUid, group.hIcon, tip)
 }
 
 DestroyGroup(procName) {
@@ -2371,7 +2438,7 @@ Cleanup(reason, code) {
     ; for non-user-initiated exits like logoff, shutdown, Velopack update).
     ; Critical: another thread must not hide or untrack a window halfway through.
     Critical("On")
-    SetWinDelay(-1)     ; no 100 ms pause per window: an instance replacing us waits only 2 s
+    SetWinDelay(-1)     ; no 100 ms pause per window: a copy replacing us is waiting
     if (cleanupRestoreOnExit || !HiddenState_Save(HiddenState_Records())) {
         ; (Leave Hidden is only honored when the record of what is hidden is on disk.)
         ; Everything still hidden: the tray's windows, and those of an unanswered rescue
@@ -2381,10 +2448,17 @@ Cleanup(reason, code) {
             hidden.Push(group.windows*)
         for entry in RescueDialogEntries()
             hidden.Push(entry.hwnd)
+        shown := Map()
         for hwnd in hidden {
             if (ShowHiddenWindow(hwnd))
-                HiddenState_Remove(hwnd)
+                shown[hwnd] := true
         }
+        left := []
+        for entry in HiddenState_Records() {
+            if (!shown.Has(entry.hwnd))
+                left.Push(entry)
+        }
+        HiddenState_Save(left)      ; once for all of them: each write can take a while
     }
     for procName, group in Groups {
         ShellNotifyDelete(group.trayUid)
@@ -2608,30 +2682,62 @@ HiddenState_AtomicWrite(jsonText) {
     return false
 }
 
-HiddenState_Read() {
+HiddenState_Read(&complete := true) {
+    ; complete is false when there is a file but it could not be read. A virus scanner can hold
+    ; it for a moment, so try again.
     global HIDDEN_STATE_FILE
+    complete := true
     if (HIDDEN_STATE_FILE == "" || !FileExist(HIDDEN_STATE_FILE))
         return []
-    try {
-        text := FileRead(HIDDEN_STATE_FILE, "UTF-8")
-        return JsonDecodeHiddenState(text)
-    } catch as e {
-        LogRescue("HiddenState_Read failed: " e.Message)
-        return []
+    Loop 5 {
+        if (A_Index > 1)
+            Sleep(50)
+        try
+            return JsonDecodeHiddenState(FileRead(HIDDEN_STATE_FILE, "UTF-8"))
+        catch as e
+            problem := e.Message
     }
+    LogRescue("HiddenState_Read failed: " problem)
+    complete := false
+    return []
 }
 
 HiddenState_Save(entries) {
     ; hiddenRecords is the truth and the file its mirror: a write that fails is made good by
-    ; the next one, and a read that fails can never drop records.
+    ; the next one. A file that could not be read yet is never overwritten, because it may list
+    ; windows of the last session. Returns true once the records are on disk.
     global hiddenRecords := entries
-    return HiddenState_AtomicWrite(JsonEncodeHiddenState(entries))
+    if (!HiddenState_Load())
+        return false
+    return HiddenState_AtomicWrite(JsonEncodeHiddenState(hiddenRecords))
+}
+
+HiddenState_Load() {
+    ; Bring the file's records into hiddenRecords, once. Records made before the file could be
+    ; read are kept. Returns false while it cannot be read.
+    global hiddenRecords, hiddenRecordsLoaded
+    if (hiddenRecordsLoaded)
+        return true
+    onDisk := HiddenState_Read(&complete)
+    if (!complete)
+        return false
+    known := Map()
+    for entry in hiddenRecords
+        known[entry.hwnd] := true
+    merged := []
+    for entry in onDisk {
+        if (!known.Has(entry.hwnd))
+            merged.Push(entry)
+    }
+    merged.Push(hiddenRecords*)
+    hiddenRecords := merged
+    hiddenRecordsLoaded := true
+    return true
 }
 
 HiddenState_Records() {
     global hiddenRecords
-    if (!IsObject(hiddenRecords))
-        hiddenRecords := HiddenState_Read()
+    HiddenState_Load()
     return hiddenRecords
 }
 
