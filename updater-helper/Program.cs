@@ -7,7 +7,7 @@
 //       Download <version>, the release the user was shown. The app keeps running meanwhile.
 //   updater-helper.exe apply <app-pid>
 //       Wait for the app to exit, install the downloaded release and restart the app. When that
-//       cannot even be started, start the app again as it was.
+//       cannot even be started, start the app again as it was, with /updatefailed so that it says so.
 //
 // check and download answer in <result-file> (UTF-8, put in place whole just before exiting):
 //   line 1   ok     check: a newer release exists; download: it is ready to apply
@@ -117,7 +117,7 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"apply failed: {ex.Message}");
-            Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, MainExe)) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, MainExe), "/updatefailed") { UseShellExecute = true });
             return 1;
         }
     }

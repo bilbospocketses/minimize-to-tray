@@ -73,6 +73,7 @@ T_RunAll() {
         Test_MissingGroupIconIsAddedAgain,
         Test_IconThatAppearsLateIsUsed,
         Test_DiagLogIsCapped,
+        Test_DiagLogIsCappedInAnyFolder,
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
         Test_AboutOpensWithADamagedImage,
@@ -85,6 +86,11 @@ T_RunAll() {
         Test_UpdateNoticeWithoutTheIconFile,
         Test_UpdateResultOnlyActsWhenAsked,
         Test_UpdateHelperThatCannotStartKeepsTheApp,
+        Test_AnswerOfTheUpdateHelperIsTaken,
+        Test_AnswerForAnotherCopyIsLeftAlone,
+        Test_OldAnswerFilesAreDeleted,
+        Test_FailedUpdateCheckIsLogged,
+        Test_UpdateThatCouldNotBeInstalledIsReported,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -525,15 +531,22 @@ T_Wake(hwnd) {
     DllCall("CloseHandle", "Ptr", wakeEvent)
 }
 T_RescueLog(action) {
-    ; What action writes to rescue.log. The text of a notification goes there too.
+    ; What action writes to rescue.log. The text of a notification about a frozen program goes there too.
     global RESCUE_LOG_FILE
-    logFile := RESCUE_LOG_FILE, written := T_SANDBOX "\one-action.log"
+    return T_WrittenTo(&RESCUE_LOG_FILE, action)
+}
+T_DiagLog(action) {
+    global DIAG_LOG_FILE
+    return T_WrittenTo(&DIAG_LOG_FILE, action)
+}
+T_WrittenTo(&logVar, action) {
+    logFile := logVar, written := T_SANDBOX "\one-action.log"
     try FileDelete(written)
-    RESCUE_LOG_FILE := written
+    logVar := written
     try
         action()
     finally
-        RESCUE_LOG_FILE := logFile
+        logVar := logFile
     return FileExist(written) ? FileRead(written, "UTF-8") : ""
 }
 Test_FrozenProgramDoesNotFreezeTheRestore() {
@@ -1025,6 +1038,21 @@ Test_DiagLogIsCapped() {
     Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
     Check(FileExist(StrReplace(DIAG_LOG_FILE, ".log", ".prev.log")), "previous log not kept")
 }
+Test_DiagLogIsCappedInAnyFolder() {
+    ; The profile folder of a user named j.logan has ".log" in its name too.
+    global DIAG_LOG_FILE
+    logFile := DIAG_LOG_FILE, folder := T_SANDBOX "\j.logan"
+    DirCreate(folder)
+    DIAG_LOG_FILE := folder "\tray-diag.log"
+    try {
+        FileAppend(T_Repeat(Format("{:1000}", "x") "`n", 1100), DIAG_LOG_FILE, "UTF-8")
+        DiagLog("after the cap")
+        Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
+        Check(FileExist(folder "\tray-diag.prev.log"), "previous log not kept")
+    } finally {
+        DIAG_LOG_FILE := logFile
+    }
+}
 Test_IconExtractionDoesNotLeak() {
     count := () => DllCall("GetGuiResources", "Ptr", DllCall("GetCurrentProcess", "Ptr"), "UInt", 1, "UInt")
     DllCall("DestroyIcon", "Ptr", GetExeIcon(A_AhkPath))
@@ -1169,5 +1197,106 @@ Test_UpdateHelperThatCannotStartKeepsTheApp() {
             said := WinGetText(box)
             WinClose(box)
         }
+    }
+}
+T_StandInHelper(code) {
+    ; A copy of AutoHotkey in the place of updater-helper.exe. The first word it is started with is
+    ; the command, "check", and AutoHotkey takes that for the script file to run.
+    FileCopy(A_AhkPath, A_ScriptDir "\updater-helper.exe", true)
+    try FileDelete(A_ScriptDir "\check")
+    FileAppend("#SingleInstance Off`n#NoTrayIcon`n" code "`n", A_ScriptDir "\check", "UTF-8")
+}
+T_RemoveHelper() {
+    ; Windows can hold a program file for a moment after the program has ended.
+    for name in ["updater-helper.exe", "check"]
+        T_Wait(Removed.Bind(A_ScriptDir "\" name), "cannot remove from the tests folder: " name)
+
+    Removed(file) {
+        try FileDelete(file)
+        return !FileExist(file)
+    }
+}
+Test_AnswerOfTheUpdateHelperIsTaken() {
+    answer := ""
+    T_StandInHelper('FileAppend("ok``n1.2.3``nnotes", A_Args[1], "UTF-8-RAW")')
+    try {
+        Check(RunUpdateHelper("check", "", Answered), "the helper was not started")
+        T_Wait(() => IsObject(answer), "the end of the helper was not noticed")
+        Eq(answer.status " " answer.version " " answer.text, "ok 1.2.3 notes", "answer")
+        left := 0
+        Loop Files APP_DATA_DIR "\update-*"
+            left++
+        Eq(left, 0, "answer files left")
+    } finally {
+        T_RemoveHelper()
+    }
+
+    Answered(result) {
+        answer := result
+    }
+}
+Test_AnswerForAnotherCopyIsLeftAlone() {
+    ; Two copies of the app, in two folders, use the same data folder. Our helper ends without an
+    ; answer, and the answer for the other copy arrives meanwhile.
+    theirs := APP_DATA_DIR "\update-check.txt", answer := ""
+    T_StandInHelper("ExitApp")
+    wasCritical := Critical("On")       ; the app looks for its answer in a timer: not before theirs is there
+    try {
+        Check(RunUpdateHelper("check", "", Answered), "the helper was not started")
+        FileAppend("ok`n9.9.9`nnotes", theirs, "UTF-8-RAW")
+        Critical(wasCritical)
+        T_Wait(() => IsObject(answer), "the end of the helper was not noticed")
+        Eq(answer.status, "error", "status")
+        Check(FileExist(theirs), "the other copy's answer was deleted")
+    } finally {
+        Critical(wasCritical)
+        try FileDelete(theirs)
+        T_RemoveHelper()
+    }
+
+    Answered(result) {
+        answer := result
+    }
+}
+Test_OldAnswerFilesAreDeleted() {
+    old := APP_DATA_DIR "\update-check-1.txt", fresh := APP_DATA_DIR "\update-check-2.txt", other := APP_DATA_DIR "\old-notes.txt"
+    try {
+        for file in [old, fresh, other]
+            FileAppend("ok`n9.9.9`nnotes", file, "UTF-8-RAW")
+        for file in [old, other]
+            FileSetTime(DateAdd(A_Now, -2, "Days"), file)
+        DeleteOldAnswerFiles()
+        Check(!FileExist(old), "an answer of two days ago is still there")
+        Check(FileExist(fresh), "an answer of today was deleted")
+        Check(FileExist(other), "a file that is no answer was deleted")
+    } finally {
+        for file in [old, fresh, other]
+            try FileDelete(file)
+    }
+}
+Test_FailedUpdateCheckIsLogged() {
+    said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: "No such host`r`nis known." }))
+    Check(InStr(said, "UPDATE-CHECK failed: No such host is known."), "log: <" said ">")
+    Eq(StrSplit(Trim(said, "`n"), "`n").Length, 1, "lines")
+    said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: "" }))
+    Check(InStr(said, "UPDATE-CHECK failed: no answer from the helper"), "log without a message: <" said ">")
+    Eq(T_DiagLog(() => OnUpdateChecked({ status: "none", version: "", text: "" })), "", "log when there is no newer version")
+}
+Test_UpdateThatCouldNotBeInstalledIsReported() {
+    ; updater-helper.exe then starts the app with /updatefailed. The notification cannot be seen
+    ; from here; a line in the log goes with it.
+    logFile := T_SANDBOX "\start\bilbospocketses\minimize-to-tray\tray-diag.log"
+    EnvSet("LOCALAPPDATA", T_SANDBOX "\start")
+    EnvSet("MTT_TEST_OUT", T_SANDBOX "\suspended.txt")
+    try {
+        for args, expected in Map("", 0, "/updatefailed", 1) {
+            try FileDelete(logFile)
+            RunWait(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
+            said := FileExist(logFile) ? FileRead(logFile, "UTF-8") : ""
+            Check(InStr(said, "==== DiagInit ===="), "test setup: no log of a start with '" args "'")
+            Eq(InStr(said, "UPDATE failed: ") ? 1 : 0, expected, "failure reported by a start with '" args "'")
+        }
+    } finally {
+        EnvSet("LOCALAPPDATA", T_SANDBOX)
     }
 }

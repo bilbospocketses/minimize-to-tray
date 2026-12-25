@@ -400,6 +400,7 @@ Initialize() {
 
     ResolveAppDataPaths()
     try DirCreate(APP_DATA_DIR)
+    try DeleteOldAnswerFiles()
 
     ; Always-visible app tray icon tooltip (SetTrayIconForUpdateState swaps in an
     ; "update available" variant once an update is found).
@@ -446,7 +447,7 @@ Initialize() {
     ; no elevation (UAC off, standard account) it would otherwise relaunch itself forever.
     if (runAsAdminState && !A_IsAdmin && A_IsCompiled && !HasArg("/elevating")) {
         try {
-            Run('*RunAs "' A_ScriptFullPath '" /elevating')
+            Run('*RunAs "' A_ScriptFullPath '" /elevating' (HasArg("/updatefailed") ? " /updatefailed" : ""))
             ExitApp
         }
     }
@@ -513,6 +514,13 @@ Initialize() {
 
     ; --- Tray-icon-loss telemetry + self-heal (see TRAY-ICON-LOSS section) ---
     DiagInit()
+
+    ; updater-helper.exe starts the app with this when it could not install the update for which
+    ; the app had closed.
+    if (HasArg("/updatefailed")) {
+        DiagLog("UPDATE failed: it could not be installed, this is still version " APP_VERSION)
+        TrayTip("The update could not be installed. This is still version " APP_VERSION ".", "minimize-to-tray", "Icon!")
+    }
 }
 
 ;==============================================================================
@@ -1354,7 +1362,8 @@ CheckForUpdateAsync() {
     ; Only check when running as compiled exe inside a Velopack install
     if (!A_IsCompiled)
         return
-    RunUpdateHelper("check", "", OnUpdateChecked)
+    if (!RunUpdateHelper("check", "", OnUpdateChecked))
+        DiagLog("UPDATE-CHECK failed: updater-helper.exe is missing or did not start")
 }
 
 RunUpdateHelper(command, extraArgs, onDone) {
@@ -1370,7 +1379,7 @@ RunUpdateHelper(command, extraArgs, onDone) {
         return true
     if (!FileExist(helperPath))
         return false
-    resultFile := APP_DATA_DIR "\update-" command ".txt"
+    resultFile := APP_DATA_DIR "\update-" command "-" ProcessExist() ".txt"     ; another copy of the app has its own
     try DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
     try FileDelete(resultFile)
     try
@@ -1393,6 +1402,16 @@ RunUpdateHelper(command, extraArgs, onDone) {
     }
 }
 
+DeleteOldAnswerFiles() {
+    ; An app that closes while its helper runs leaves the answer behind. A younger file can belong
+    ; to a check that another copy of the app is making now.
+    global APP_DATA_DIR
+    Loop Files APP_DATA_DIR "\update-*.txt" {
+        if (DateDiff(A_Now, A_LoopFileTimeModified, "Days") >= 1)
+            try FileDelete(A_LoopFileFullPath)
+    }
+}
+
 ParseHelperResult(raw) {
     ; Line 1 = status, line 2 = version, the rest = release notes or an error message.
     parts := StrSplit(StrReplace(raw, "`r`n", "`n"), "`n", , 3)
@@ -1403,6 +1422,8 @@ ParseHelperResult(raw) {
 
 OnUpdateChecked(result) {
     global UpdateAvailable, UpdateVersion, UpdateNotes
+    if (result.status != "ok" && result.status != "none")
+        DiagLog("UPDATE-CHECK failed: " (result.text != "" ? RegExReplace(result.text, "\R+", " ") : "no answer from the helper"))
     if (UpdateAvailable || result.status != "ok" || result.version == "" || result.version = APP_VERSION)
         return
     UpdateAvailable := true
@@ -2382,7 +2403,7 @@ DiagLog(msg) {
     global DIAG_LOG_FILE
     try {
         if (FileExist(DIAG_LOG_FILE) && FileGetSize(DIAG_LOG_FILE) > 1048576)
-            FileMove(DIAG_LOG_FILE, StrReplace(DIAG_LOG_FILE, ".log", ".prev.log"), true)
+            FileMove(DIAG_LOG_FILE, RegExReplace(DIAG_LOG_FILE, "i)\.log$", ".prev.log"), true)
     }
     try FileAppend(FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss") "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
 }
