@@ -66,6 +66,7 @@ T_RunAll() {
         Test_DarkModeValueFitsTheWindowsBuild,
         Test_ExitDialogCountIsCurrent,
         Test_HelperResultIsParsed,
+        Test_UpdateNoticeWithoutTheIconFile,
         Test_UpdateResultOnlyActsWhenAsked,
         Test_UpdateHelperThatCannotStartKeepsTheApp,
     ]
@@ -701,6 +702,21 @@ Test_HelperResultIsParsed() {
     Eq(r.text, "### Fixed`n- a " Chr(0x2192) " b", "text")
     Eq(ParseHelperResult("none`n`n").status, "none", "status without a release")
     Eq(ParseHelperResult("").status, "error", "status of a helper that died")
+}
+Test_UpdateNoticeWithoutTheIconFile() {
+    ; The icon with the dot lies in the temp folder, which Windows cleans while the app runs.
+    global UpdateAvailable, appUpdateIconPath
+    icon := appUpdateIconPath
+    appUpdateIconPath := T_SANDBOX "\no-such-icon.ico"
+    UpdateAvailable := true
+    try {
+        SetTrayIconForUpdateState()
+        Check(InStr(A_IconTip, "Update available"), "tooltip: <" A_IconTip ">")
+    } finally {
+        appUpdateIconPath := icon
+        UpdateAvailable := false
+        SetTrayIconForUpdateState()
+    }
 }
 Test_UpdateResultOnlyActsWhenAsked() {
     ; "ok" with Update now not pressed must not restart the app. Here no helper lies beside the

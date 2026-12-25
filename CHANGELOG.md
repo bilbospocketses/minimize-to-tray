@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dark mode reaches the parts it was meant to.** Two Windows calls behind it were never found, so menus stayed light in the dark theme. Menus now also follow a theme switch while the app runs.
 - **Running Setup again keeps your settings.** It turned *Run on login* back on and reset the theme.
 - The exit dialog shows the current number of hidden windows when it is opened again, and the app's images in the temp folder are refreshed by every version.
+- **The tray icon announces an update even after Windows cleaned the temp folder.** Without the icon file there, neither the blue dot nor the tooltip appeared, and About had no picture.
 
 ### Changed
 - **Release safety.** The release workflow builds the version named by the tag, and stops when the source says another one. Its default token is read-only.

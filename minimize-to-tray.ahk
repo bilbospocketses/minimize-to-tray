@@ -368,14 +368,13 @@ Initialize() {
 
     ; Resolve a path to the app PNG (used in the About dialog).
     ; - Raw .ahk: the source file in assets/.
-    ; - Compiled .exe: extract to %TEMP% via FileInstall (Ahk2Exe embeds the file), every
-    ;   start, so a new version's image replaces an old or damaged copy. Keep FileInstall
-    ;   first on its line: Ahk2Exe skips "try FileInstall(...)" without a word.
+    ; - Compiled .exe: a file in %TEMP%, which FileInstall (Ahk2Exe embeds the file) writes each
+    ;   time the image is needed: Windows cleans that folder while the app runs, and an older
+    ;   copy may be damaged or of another version. Keep FileInstall first on its line: Ahk2Exe
+    ;   skips "try FileInstall(...)" without a word.
     global appImagePath
     if (A_IsCompiled) {
         appImagePath := A_Temp "\minimize-to-tray-app.png"
-        try
-            FileInstall("assets\app.png", appImagePath, true)
     } else {
         appImagePath := A_ScriptDir "\assets\app.png"
     }
@@ -384,8 +383,6 @@ Initialize() {
     global appUpdateIconPath
     if (A_IsCompiled) {
         appUpdateIconPath := A_Temp "\minimize-to-tray-app-update.ico"
-        try
-            FileInstall("assets\app-update.ico", appUpdateIconPath, true)
     } else {
         appUpdateIconPath := A_ScriptDir "\assets\app-update.ico"
     }
@@ -1063,6 +1060,9 @@ ShowAbout(*) {
     titleY := imgCenterY - 19   ; tuned so title baseline + version sit centered
 
     ; App image (now horizontally centered with the title block as one group)
+    if (A_IsCompiled)
+        try
+            FileInstall("assets\app.png", appImagePath, true)
     if (FileExist(appImagePath))
         try aboutGui.Add("Picture", Format("x{1} y{2} w{3} h{3}", imgX, imgY, imgSize), appImagePath)   ; throws for a damaged file
 
@@ -2193,8 +2193,11 @@ OnTaskbarCreated(wParam, lParam, msg, hwnd) {
 ; when an update is available, otherwise the normal app icon.
 SetTrayIconForUpdateState() {
     global UpdateAvailable, appUpdateIconPath, BASE_ICON_TIP
-    if (UpdateAvailable && appUpdateIconPath != "" && FileExist(appUpdateIconPath)) {
-        try TraySetIcon(appUpdateIconPath)
+    if (A_IsCompiled)
+        try
+            FileInstall("assets\app-update.ico", appUpdateIconPath, true)
+    if (UpdateAvailable) {
+        try TraySetIcon(appUpdateIconPath)   ; without the file only the dot is missing
         ; Tooltip explains the blue dot.
         try A_IconTip := "minimize-to-tray`n"
                        . "** Update available - click the icon for details **`n"
