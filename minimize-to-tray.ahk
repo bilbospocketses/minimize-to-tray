@@ -432,12 +432,8 @@ Initialize() {
             ExitApp
         }
     }
-    if (A_IsCompiled && IsRunOnLoginEnabled()) {
-        ; Raise the task to elevated once we are, and repoint a task that starts another copy
-        ; (a portable build that was moved or replaced).
-        if ((runAsAdminState && A_IsAdmin) || !ScheduledTaskStartsThisExe())
-            CreateOrUpdateScheduledTask(runAsAdminState)
-    }
+    if (A_IsCompiled && IsRunOnLoginEnabled() && LoginTaskNeedsUpdate(runAsAdminState && A_IsAdmin))
+        CreateOrUpdateScheduledTask(runAsAdminState)
 
     ; Seed theme state. Compiled installs are seeded by --veloapp-install; existing
     ; pre-v1.0.3 users get a one-time seed from the Windows Apps theme on first run.
@@ -740,16 +736,22 @@ DeleteScheduledTask() {
     }
 }
 
-ScheduledTaskStartsThisExe() {
-    ; False only when the task was read and names another path.
+LoginTaskNeedsUpdate(elevated) {
+    ; The login task belongs to the copy of the app it starts. This copy takes it over only when
+    ; that program no longer exists (a portable build that was moved or replaced), and raises its
+    ; own task to elevated once it runs elevated itself.
     global SCHED_TASK_NAME
+    program := ""
     try {
         svc := ComObject("Schedule.Service")
         svc.Connect()
         action := svc.GetFolder("\").GetTask(SCHED_TASK_NAME).Definition.Actions.Item[1]
-        return InStr(action.Arguments, '"' A_ScriptFullPath '"') > 0
+        if RegExMatch(action.Arguments, '"([^"]+)"\s*$', &m)
+            program := m[1]
     }
-    return true
+    if (program != "" && program != A_ScriptFullPath)
+        return !FileExist(program)
+    return elevated
 }
 
 IsScheduledTaskPresent() {
@@ -1748,8 +1750,9 @@ HideAndStash(hwnd) {
     if (!RegisterTrayGroup(hwnd, procName, appPath))
         return  ; ShellNotifyAdd failed twice, error already shown
 
-    ; Persist the hide BEFORE hiding, so a crash at any point leaves a record the next
-    ; session can rescue the window from (it ignores records of windows still visible).
+    ; Persist the hide BEFORE hiding, so that a crash from here on leaves a record the next
+    ; session can rescue the window from (it ignores records of windows still visible). When
+    ; the write fails, only the next save brings the record to the file.
     HiddenState_Append({ hwnd: hwnd, pid: pid, procName: procName, procPath: procPath
                        , appPath: appPath, title: title })
 
@@ -2427,8 +2430,15 @@ FormatHiddenAtLocalShort(isoUtcString) {
               . SubStr(isoUtcString, 15, 2)
               . SubStr(isoUtcString, 18, 2)
     offsetSeconds := DateDiff(A_Now, A_NowUTC, "Seconds")
-    stampLocal := DateAdd(stampUtc, offsetSeconds, "Seconds")
-    return FormatTime(stampLocal, "HH:mm")
+    try
+        return FormatTime(DateAdd(stampUtc, offsetSeconds, "Seconds"), "HH:mm")
+    return ""       ; not a date: versions before 1.0.34 wrote the year of the user's own calendar
+}
+
+IsoUtc(stamp) {
+    ; "YYYYMMDDHH24MISS" to "YYYY-MM-DDTHH:mm:ssZ". FormatTime would write the date in the
+    ; calendar chosen in Windows, for example with the year 1405.
+    return RegExReplace(stamp, "^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$", "$1-$2-$3T$4:$5:$6Z")
 }
 
 LogRescue(message) {
@@ -2596,13 +2606,14 @@ HiddenState_AtomicWrite(jsonText) {
     ; Write to .tmp then MoveFileExW(MOVEFILE_REPLACE_EXISTING=1). Crash mid-write
     ; leaves either the old or new file intact, never a partial. Returns true once the
     ; file is in place. A virus scanner can hold a new file for a moment, so try again.
-    global HIDDEN_STATE_FILE, HIDDEN_STATE_TMP
+    global APP_DATA_DIR, HIDDEN_STATE_FILE, HIDDEN_STATE_TMP
     if (HIDDEN_STATE_FILE == "")
         return false
     Loop 5 {
         if (A_Index > 1)
             Sleep(50)
         try {
+            DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
             ; Truncate-overwrite the tmp file
             if FileExist(HIDDEN_STATE_TMP)
                 FileDelete(HIDDEN_STATE_TMP)
@@ -2643,13 +2654,31 @@ HiddenState_Read(&complete := true) {
 }
 
 HiddenState_Save(entries) {
-    ; hiddenRecords is the truth and the file its mirror: a write that fails is made good by
-    ; the next one. A file that could not be read yet is never overwritten, because it may list
-    ; windows of the last session. Returns true once the records are on disk.
-    global hiddenRecords := entries
+    ; hiddenRecords holds this copy's records; when a write fails, the next save writes them.
+    ; Another running copy, started from another folder, uses the same file. So every save reads
+    ; it again and keeps each record this copy did not have just before the change. (Not: never
+    ; had. Windows gives the handle of a closed window to a new one.) A file that cannot be read
+    ; is never overwritten. Returns true once the records are on disk.
+    global hiddenRecords
+    before := hiddenRecords
+    hiddenRecords := entries
     if (!HiddenState_Load())
         return false
-    return HiddenState_AtomicWrite(JsonEncodeHiddenState(hiddenRecords))
+    onDisk := HiddenState_Read(&complete)
+    if (!complete)
+        return false
+    ours := Map()
+    for list in [before, hiddenRecords] {
+        for entry in list
+            ours[entry.hwnd] := true
+    }
+    merged := []
+    for entry in onDisk {
+        if (!ours.Has(entry.hwnd))
+            merged.Push(entry)
+    }
+    merged.Push(hiddenRecords*)
+    return HiddenState_AtomicWrite(JsonEncodeHiddenState(merged))
 }
 
 HiddenState_Load() {
@@ -2690,7 +2719,7 @@ HiddenState_Append(entry) {
         if (old.hwnd != entry.hwnd)
             survivors.Push(old)
     }
-    entry.hiddenAt := FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ")
+    entry.hiddenAt := IsoUtc(A_NowUTC)
     survivors.Push(entry)
     HiddenState_Save(survivors)
     Critical(prevCritical)

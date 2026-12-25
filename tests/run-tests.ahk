@@ -46,6 +46,11 @@ T_RunAll() {
         Test_FailedStateReadDoesNotDropRecords,
         Test_LockedStateFileIsReadOnceItIsFree,
         Test_UnreadStateFileIsNeverOverwritten,
+        Test_RecordsOfAnotherCopyAreKept,
+        Test_RecordsAreSavedAfterTheFolderIsDeleted,
+        Test_LoginTaskOfAnotherCopyIsLeftAlone,
+        Test_UnreadableDateDoesNotStopTheStart,
+        Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_HotkeysWaitForTheStartToFinish,
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
@@ -96,6 +101,8 @@ Eq(actual, expected, what) => Check(actual == expected, what ": expected <" expe
 Visible(hwnd) => DllCall("IsWindowVisible", "Ptr", hwnd) ? 1 : 0
 T_Setup() {
     Groups.Clear()
+    try FileDelete(HIDDEN_STATE_FILE)
+    T_ForgetRecords()
     HiddenState_Save([])
 }
 T_Teardown() {
@@ -400,6 +407,93 @@ Test_UnreadStateFileIsNeverOverwritten() {
     held.Close()
     Check(HiddenState_Save(entries), "not saved")
     Eq(SavedHwnds().Count, 3, "records in the file")
+}
+Test_RecordsOfAnotherCopyAreKept() {
+    ; Another running copy of the app, from another folder, uses the same file.
+    HiddenState_Append(T_Record(5))
+    T_OtherCopyWrites(5, 8)
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6 8", "records after this copy added one")
+    HiddenState_Remove(5)
+    Eq(T_SavedList(), "6 8", "records after this copy removed one")
+    ; Windows can give the handle of a closed window to a new one, which the other copy then hides.
+    T_OtherCopyWrites(5, 6, 8)
+    HiddenState_Append(T_Record(7))
+    Eq(T_SavedList(), "5 6 7 8", "records after the other copy used a number again")
+    T_OtherCopyWrites(5, 6, 7)
+    HiddenState_Remove(6)
+    Eq(T_SavedList(), "5 7", "records after the other copy removed one")
+}
+T_OtherCopyWrites(hwnds*) {
+    entries := []
+    for hwnd in hwnds {
+        entry := T_Record(hwnd)
+        entry.hiddenAt := "2026-01-01T00:00:00Z"
+        entries.Push(entry)
+    }
+    Check(HiddenState_AtomicWrite(JsonEncodeHiddenState(entries)), "test setup: the other copy's write")
+}
+T_SavedList() {
+    list := ""
+    for hwnd in SavedHwnds()
+        list .= (list = "" ? "" : " ") hwnd
+    return list
+}
+Test_RecordsAreSavedAfterTheFolderIsDeleted() {
+    ; Uninstalling another copy deletes the folder.
+    HiddenState_Append(T_Record(5))
+    DirDelete(APP_DATA_DIR, true)
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6", "records")
+}
+Test_LoginTaskOfAnotherCopyIsLeftAlone() {
+    global SCHED_TASK_NAME
+    appTask := SCHED_TASK_NAME
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for path, expected in Map(A_ScriptFullPath, "0 1", A_AhkPath, "0 0", T_SANDBOX "\gone.exe", "1 1") {
+            T_LoginTask(path)
+            Eq(LoginTaskNeedsUpdate(false) " " LoginTaskNeedsUpdate(true), expected, "normal and elevated, task for " path)
+        }
+    } finally {
+        svc := ComObject("Schedule.Service")
+        svc.Connect()
+        try svc.GetFolder("\").DeleteTask(SCHED_TASK_NAME, 0)
+        SCHED_TASK_NAME := appTask
+    }
+}
+Test_UnreadableDateDoesNotStopTheStart() {
+    ; 1405 is 2026 in the Persian calendar; Windows has no dates before 1601.
+    for date in ["1405-10-04T01:02:03Z", "not a date, but long enough"]
+        Eq(FormatHiddenAtLocalShort(date), "", "time shown for " date)
+    Check(RegExMatch(FormatHiddenAtLocalShort("2026-12-25T01:02:03Z"), "^\d\d:\d\d$"), "no time shown for a good date")
+    w := Victim("plain", 100, 100, "mtt odd date")
+    HideAndStash(w[1])
+    for entry in HiddenState_Records()
+        entry.hiddenAt := "1405-10-04T01:02:03Z"
+    ShellNotifyDelete(Only().trayUid)
+    Groups.Clear()
+    RescueOrphanedWindows()
+    Check(IsObject(rescueGui), "the rescue dialog did not open")
+}
+Test_TimeOfAHideIgnoresTheUsersCalendar() {
+    ; The suite cannot switch the calendar of Windows. IsoUtc() works on the digits alone.
+    Eq(IsoUtc("20261225010203"), "2026-12-25T01:02:03Z", "stamp")
+    from := A_NowUTC
+    HiddenState_Append(T_Record(5))
+    written := HiddenState_Read()[1].hiddenAt
+    stamp := RegExReplace(written, "\D")
+    Check(StrLen(written) == 20 && stamp >= from && stamp <= A_NowUTC, "time of the hide: " written)
+}
+T_LoginTask(path) {
+    ; As CreateOrUpdateScheduledTask() writes it, but it never starts: it has no trigger.
+    svc := ComObject("Schedule.Service")
+    svc.Connect()
+    task := svc.NewTask(0)
+    action := task.Actions.Create(0)
+    action.Path := A_WinDir "\System32\cmd.exe"
+    action.Arguments := '/c start "" "' path '"'
+    svc.GetFolder("\").RegisterTaskDefinition(SCHED_TASK_NAME, task, 6, "", "", 3)
 }
 T_Record(hwnd) => { hwnd: hwnd, pid: 6, procName: "a.exe", procPath: "C:\a.exe", appPath: "C:\a.exe", title: "t" }
 T_ForgetRecords() {

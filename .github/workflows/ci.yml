@@ -13,8 +13,8 @@
 #        - vpk pack produces the Velopack Setup.exe + .nupkg + Portable.zip
 #   3. Upload dist/ as an artifact for inspection.
 #
-# There's no separate test suite (AHK has no standard test framework that
-# justifies the setup cost for a single-file script). The build chain
+# The tests (tests/run-tests.ahk) do not run here: they need an interactive Windows
+# desktop with a real mouse, so they run in a Windows VM before a release. The build chain
 # itself is the smoke: if vpk pack succeeds, all three sub-steps succeeded.
 #
 # All actions are SHA-pinned per the repo-level `sha_pinning_required`
