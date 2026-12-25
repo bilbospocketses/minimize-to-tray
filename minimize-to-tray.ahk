@@ -1563,7 +1563,12 @@ OnUpdateDownloaded(result) {
     if (!IsObject(updateGui) || !updateGui.HasProp("installWanted"))
         return      ; closed with Later while downloading: do not restart the app unasked
     if (result.status == "ok") {
-        Run(Format('"{1}" apply {2}', A_ScriptDir "\updater-helper.exe", ProcessExist()), , "Hide")
+        try
+            Run(Format('"{1}" apply {2}', A_ScriptDir "\updater-helper.exe", ProcessExist()), , "Hide")
+        catch as e {
+            UpdateFailed("The update was downloaded, but could not be installed.", e.Message)
+            return
+        }
         ExitApp()
     }
     if (result.status == "newer") {
@@ -1576,11 +1581,16 @@ OnUpdateDownloaded(result) {
              , "minimize-to-tray", "Iconi Owner" updateGui.Hwnd)
         return
     }
+    UpdateFailed("The update could not be downloaded."
+               , result.status == "none" ? "This release is no longer available."
+               : result.text != "" ? result.text : "The update helper ended without an answer.")
+}
+
+UpdateFailed(what, why) {
+    global updateGui
     updateGui.btnUpdate.Text := "&Update now"
     updateGui.btnUpdate.Enabled := true
-    MsgBox("The update could not be downloaded. minimize-to-tray keeps running as it is.`n`n"
-         . (result.status == "none" ? "This release is no longer available."
-            : result.text != "" ? result.text : "The update helper ended without an answer.")
+    MsgBox(what " minimize-to-tray keeps running as it is.`n`n" why
          , "minimize-to-tray", "Icon! Owner" updateGui.Hwnd)
 }
 
@@ -3084,13 +3094,20 @@ CloseRescue() {
 ;   #132 ShouldAppsUseDarkMode (returns BOOL)
 ;   #133 AllowDarkModeForWindow(hwnd, allow)
 ;   #135 SetPreferredAppMode(mode)   ; 1=AllowDark, 2=ForceDark, 3=ForceLight, 4=Max
+;        On Windows 10 1809 this is AllowDarkModeForApp(allow): see AppDarkModeValue
+;   #136 FlushMenuThemes()           ; menus keep the colors they were first drawn in without it
 ;   #138 ShouldSystemUseDarkMode (returns BOOL)
 ;==============================================================================
 
-UxthemeOrdinal(ordinal) {
+WindowsBuild() => Integer(StrSplit(A_OSVersion, ".")[3])
+
+UxthemeOrdinal(ordinal, build := 0) {
     ; Address of an unnamed uxtheme export, or 0. DllCall("uxtheme\#135") does not work: it
     ; looks for a function NAMED "#135". GetProcAddress takes the bare number instead.
+    ; Before Windows 10 1809 these numbers are missing or belong to other functions.
     static addresses := Map()
+    if ((build ? build : WindowsBuild()) < 17763)
+        return 0
     if (!addresses.Has(ordinal)) {
         lib := DllCall("LoadLibraryW", "Str", "uxtheme.dll", "Ptr")
         addresses[ordinal] := lib ? DllCall("GetProcAddress", "Ptr", lib, "Ptr", ordinal, "Ptr") : 0
@@ -3098,26 +3115,34 @@ UxthemeOrdinal(ordinal) {
     return addresses[ordinal]
 }
 
+AppDarkModeValue(themeStateLocal, build) {
+    ; What ordinal 135 takes: yes or no on Windows 10 1809, a mode since 1903 (build 18362).
+    dark := (themeStateLocal = "dark")
+    if (build < 18362)
+        return dark ? 1 : 0
+    return dark ? 2 : 3     ; 2=ForceDark, 3=ForceLight
+}
+
 ApplyAppDarkMode(themeStateLocal) {
-    ; Process-level mode. Affects controls created AFTER this call. Call once at
-    ; startup and again on every theme toggle.
-    mode := (themeStateLocal = "dark") ? 2 : 3   ; 2=ForceDark, 3=ForceLight
+    ; Process-level mode. Affects menus, and controls created AFTER this call. Call once at
+    ; startup and again on every theme toggle. An error here must not cut the startup short.
     if (fn := UxthemeOrdinal(135))
-        DllCall(fn, "Int", mode, "Int")
+        try DllCall(fn, "Int", AppDarkModeValue(themeStateLocal, WindowsBuild()), "Int")
+    if (fn := UxthemeOrdinal(136))
+        try DllCall(fn)
 }
 
 ApplyDarkModeToGui(guiObj, themeStateLocal) {
     ; Window-level + per-control theme application. Used for live theme toggling on
     ; already-created Gui windows. Calls AllowDarkModeForWindow on the top-level, then
-    ; SetWindowTheme("DarkMode_Explorer" or "Explorer") on each child control. Wrapped
-    ; in try blocks because uxtheme ordinals can fail silently on unsupported Win10
-    ; builds without taking down the rest of the theme apply.
+    ; SetWindowTheme("DarkMode_Explorer" or "Explorer") on each child control. Each call has
+    ; its own try, so that one failing leaves the rest of the theme applied.
     if (!IsObject(guiObj))
         return
 
     allow := (themeStateLocal = "dark") ? 1 : 0
     if (fn := UxthemeOrdinal(133))
-        DllCall(fn, "Ptr", guiObj.Hwnd, "Int", allow, "Int")
+        try DllCall(fn, "Ptr", guiObj.Hwnd, "Int", allow, "Int")
 
     themeClass := (themeStateLocal = "dark") ? "DarkMode_Explorer" : "Explorer"
     for hwndKey, ctrl in guiObj {

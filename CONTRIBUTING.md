@@ -43,7 +43,7 @@ with the number of failed tests and writes `tests\results.txt`:
 ```
 minimize-to-tray.ahk        AutoHotkey v2 script (single-file)
 build.ps1                   Build chain: Ahk2Exe -> dotnet publish -> vpk pack
-updater-helper/             .NET 10 Velopack update bridge (CLI: `check`, `update`)
+updater-helper/             .NET 10 Velopack update bridge (CLI: `check`, `download`, `apply`)
 dotnet-tools.json           Project-pinned vpk (Velopack CLI)
 assets/                     App icon (.ico, .png) + source materials
 dependencies/               Vendored AutoHotkey runtime + Ahk2Exe compiler

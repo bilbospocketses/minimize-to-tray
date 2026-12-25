@@ -56,9 +56,11 @@ T_RunAll() {
         Test_ThemeSwitchReachesEveryOpenDialog,
         Test_ThemePillTooltips,
         Test_DarkModeFunctionsAreFound,
+        Test_DarkModeValueFitsTheWindowsBuild,
         Test_ExitDialogCountIsCurrent,
         Test_HelperResultIsParsed,
         Test_UpdateResultOnlyActsWhenAsked,
+        Test_UpdateHelperThatCannotStartKeepsTheApp,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -520,8 +522,9 @@ Test_ReopeningAboutKeepsItsThemeControls() {
 Test_ThemeSwitchReachesEveryOpenDialog() {
     global UpdateVersion := "9.9.9"
     before := themeState
-    w := Victim("plain", 100, 100, "mtt themed exit")
-    HideAndStash(w[1])
+    w := Victim("plain", 100, 100, "mtt themed rescue", "mtt themed exit")
+    T_Orphan([w[1]])
+    HideAndStash(w[2])
     ShowUpdateDialog()
     ConfirmExitFromMenu()
     ToggleTheme()
@@ -529,7 +532,9 @@ Test_ThemeSwitchReachesEveryOpenDialog() {
     Check(themeState != before, "test setup: theme did not change")
     Eq(updateGui.BackColor, want, "update dialog background")
     Eq(exitGui.BackColor, want, "exit dialog background")
+    Eq(rescueGui.BackColor, want, "rescue dialog background")
     ToggleTheme()
+    CloseRescue()
     CloseUpdateDialog()
     CloseExitDialog()
 }
@@ -541,6 +546,12 @@ Test_ThemePillTooltips() {
 Test_DarkModeFunctionsAreFound() {
     Check(UxthemeOrdinal(135), "SetPreferredAppMode not found")
     Check(UxthemeOrdinal(133), "AllowDarkModeForWindow not found")
+    Check(UxthemeOrdinal(136), "FlushMenuThemes not found")
+    Eq(UxthemeOrdinal(135, 17134), 0, "function 135 on Windows 10 1803")
+}
+Test_DarkModeValueFitsTheWindowsBuild() {
+    for build, expected in Map(17763, "1 0", 18361, "1 0", 18362, "2 3", 26100, "2 3")
+        Eq(AppDarkModeValue("dark", build) " " AppDarkModeValue("light", build), expected, "dark and light on build " build)
 }
 Test_ExitDialogCountIsCurrent() {
     w := Victim("plain", 100, 100, "mtt count 1", "mtt count 2")
@@ -568,4 +579,29 @@ Test_UpdateResultOnlyActsWhenAsked() {
     OnUpdateDownloaded(done)
     Check(IsObject(updateGui), "the reopened dialog was closed")
     CloseUpdateDialog()
+}
+Test_UpdateHelperThatCannotStartKeepsTheApp() {
+    ; No updater-helper.exe lies beside the tests.
+    global UpdateVersion := "9.9.9"
+    said := ""
+    ShowUpdateDialog()
+    updateGui.installWanted := true
+    updateGui.btnUpdate.Enabled := false
+    SetTimer(AnswerMessage, 50)
+    try {
+        OnUpdateDownloaded({ status: "ok", version: "9.9.9", text: "" })
+        Check(InStr(said, "could not be installed"), "message: <" said ">")
+        Eq(updateGui.btnUpdate.Enabled, 1, "Update now can be pressed")
+    } finally {
+        SetTimer(AnswerMessage, 0)
+        CloseUpdateDialog()
+    }
+
+    AnswerMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            SetTimer(AnswerMessage, 0)
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
 }

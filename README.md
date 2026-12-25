@@ -152,7 +152,7 @@ See [`dependencies/README.md`](dependencies/README.md) for what's vendored, vers
 ```
 minimize-to-tray.ahk    The script (AutoHotkey v2)
 build.ps1               Build chain: Ahk2Exe -> dotnet publish -> vpk pack
-updater-helper/         .NET 10 Velopack update bridge (CLI: `check`, `update`)
+updater-helper/         .NET 10 Velopack update bridge (CLI: `check`, `download`, `apply`)
 dotnet-tools.json       Project-pinned vpk (Velopack CLI)
 assets/                 App icon (.ico, .png) + source materials
 dependencies/           Vendored build-time binaries (AHK runtime + Ahk2Exe)
