@@ -64,6 +64,7 @@ T_RunAll() {
         Test_RecordsOfAnotherCopyAreKept,
         Test_RecordsAreSavedAfterTheFolderIsDeleted,
         Test_LoginTaskOfAnotherCopyIsLeftAlone,
+        Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
@@ -874,6 +875,27 @@ Test_LoginTaskOfAnotherCopyIsLeftAlone() {
         svc.Connect()
         try svc.GetFolder("\").DeleteTask(SCHED_TASK_NAME, 0)
         SCHED_TASK_NAME := appTask
+    }
+}
+Test_LoginTaskNamesTheAccountOfTheUser() {
+    out := T_SANDBOX "\whoami.txt"
+    RunWait(A_ComSpec ' /c whoami.exe /user /fo csv /nh > "' out '"', , "Hide")
+    Check(RegExMatch(FileRead(out), '"(S-1-[\d-]+)"\s*$', &found), "test setup: whoami names no account: " FileRead(out))
+    Eq(UserSid(), found ? found[1] : "", "account")
+
+    ; Windows takes the account in that form. The task is off and is deleted at once.
+    svc := ComObject("Schedule.Service")
+    svc.Connect()
+    task := svc.NewTask(0)
+    task.Settings.Enabled := false
+    trigger := task.Triggers.Create(9)      ; TASK_TRIGGER_LOGON
+    trigger.UserId := UserSid()
+    task.Actions.Create(0).Path := A_WinDir "\System32\cmd.exe"
+    try {
+        svc.GetFolder("\").RegisterTaskDefinition("minimize-to-tray-test", task, 6, "", "", 3)
+        Check(svc.GetFolder("\").GetTask("minimize-to-tray-test").Definition.Triggers.Count == 1, "the task has no login trigger")
+    } finally {
+        try svc.GetFolder("\").DeleteTask("minimize-to-tray-test", 0)
     }
 }
 Test_UnreadableDateDoesNotStopTheStart() {

@@ -170,7 +170,8 @@ MButton::MinimizeUnderCursor()
 ; The .NET SDK's VelopackApp.Build().Run() handles these automatically, but our
 ; main exe is native AHK-compiled. We have to do it ourselves: detect any
 ; --veloapp-* arg and exit cleanly so Velopack's installer doesn't report a
-; timeout. On uninstall, remove the scheduled task and wipe app-scoped registry.
+; timeout. On uninstall, remove the scheduled task and wipe app-scoped registry, unless
+; another copy of the app still uses them.
 ReplaceRunningCopy()
 for arg in A_Args {
     if (arg = "--veloapp-install") {
@@ -189,10 +190,12 @@ for arg in A_Args {
     }
     if (arg = "--veloapp-uninstall") {
         ShowWindowsBeforeUninstall()
-        if (LoginTaskNeedsUpdate(true))     ; not when it starts another copy that still exists
+        ; When the task starts another copy that still exists, that copy uses the settings too.
+        if (LoginTaskNeedsUpdate(true)) {
             DeleteScheduledTask()
+            try RegDeleteKey(APP_REG_KEY)
+        }
         try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
-        try RegDeleteKey(APP_REG_KEY)
         ExitApp 0
     }
     if (SubStr(arg, 1, 10) = "--veloapp-") {
@@ -730,7 +733,7 @@ CreateOrUpdateScheduledTask(elevated := 0) {
         td.Principal.LogonType := 3       ; TASK_LOGON_INTERACTIVE_TOKEN
         td.Principal.RunLevel := elevated ? 1 : 0  ; HIGHEST or LUA
         trigger := td.Triggers.Create(9)  ; TASK_TRIGGER_LOGON
-        trigger.UserId := A_UserName
+        trigger.UserId := UserSid()
         trigger.Enabled := true
         action := td.Actions.Create(0)    ; TASK_ACTION_EXEC
         ; Fire-and-forget: cmd starts the app detached and exits immediately
@@ -748,6 +751,19 @@ CreateOrUpdateScheduledTask(elevated := 0) {
         return true
     }
     return false
+}
+
+UserSid() {
+    ; The account this process runs as, as "S-1-...". Unlike a bare name it cannot be mistaken for
+    ; another account's.
+    info := Buffer(256, 0)      ; TOKEN_USER. -4 = GetCurrentProcessToken(), which needs no closing
+    if (!DllCall("advapi32\GetTokenInformation", "Ptr", -4, "Int", 1, "Ptr", info, "UInt", info.Size, "UInt*", &size := 0))
+        throw OSError()
+    if (!DllCall("advapi32\ConvertSidToStringSidW", "Ptr", NumGet(info, 0, "Ptr"), "Ptr*", &text := 0))
+        throw OSError()
+    sid := StrGet(text, "UTF-16")
+    DllCall("LocalFree", "Ptr", text)
+    return sid
 }
 
 DeleteScheduledTask() {
