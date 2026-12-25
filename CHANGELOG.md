@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.37] - 2026-12-25
+
+### Changed
+- **Velopack 1.2.0 -> 1.2.161**, the part that installs, updates and uninstalls the app. It brings the fixes upstream made since June 2026.
+
 ## [1.0.36] - 2026-12-25
 
 ### Changed
