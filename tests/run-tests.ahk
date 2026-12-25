@@ -40,6 +40,11 @@ T_RunAll() {
         Test_ShellAndOwnWindowsAreNeverHidden,
         Test_WindowThatRefusesToHideGetsNoTrayEntry,
         Test_WindowThatCannotBeShownStaysInTray,
+        Test_FrozenProgramDoesNotFreezeTheRestore,
+        Test_FrozenProgramIsNotHidden,
+        Test_FrozenProgramInTheRescueDialogGoesToTheTray,
+        Test_FrozenProgramDoesNotFreezeTheExit,
+        Test_ProgramIsFrozenFromTheFirstMomentOn,
         Test_MenuListsWindowsWithTheSameTitle,
         Test_MenuShowsAmpersandsInTitles,
         Test_RestoreAllSurvivesWindowsClosingMeanwhile,
@@ -500,13 +505,109 @@ Test_WindowThatCannotBeShownStaysInTray() {
     w := Victim("noshow", 100, 100, "mtt unshowable")
     HideAndStash(w[1])
     Eq(Visible(w[1]), 0, "test setup: hidden")
-    ClickTray(WM_LBUTTONUP)
+    said := T_RescueLog(() => ClickTray(WM_LBUTTONUP))
+    Check(InStr(said, "Windows refused to show a window of "), "log: " said)
     Eq(Tracked(), 1, "tracked windows after a failed click restore")
     RestoreAll(OnlyName())
     Eq(Tracked(), 1, "tracked windows after a failed Restore All")
     RestoreSpecific(OnlyName(), w[1])
     Eq(Tracked(), 1, "tracked windows after a failed menu restore")
     Eq(SavedHwnds().Count, 1, "windows in the state file")
+}
+T_Freeze(hwnd) {
+    DllCall("PostMessageW", "Ptr", hwnd, "UInt", 0x8001, "Ptr", 0, "Ptr", 0)
+    T_Wait(() => T_FrozenState(hwnd) == 1, "test setup: the program did not freeze")
+}
+T_FrozenState(hwnd) => DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr")    ; 1 = frozen, 2 = no longer
+T_Wake(hwnd) {
+    wakeEvent := DllCall("OpenEventW", "UInt", 2, "Int", 0, "Str", "mtt-test-wake-" WinGetPID(hwnd), "Ptr")   ; EVENT_MODIFY_STATE
+    DllCall("SetEvent", "Ptr", wakeEvent)
+    DllCall("CloseHandle", "Ptr", wakeEvent)
+}
+T_RescueLog(action) {
+    ; What action writes to rescue.log. The text of a notification goes there too.
+    global RESCUE_LOG_FILE
+    logFile := RESCUE_LOG_FILE, written := T_SANDBOX "\one-action.log"
+    try FileDelete(written)
+    RESCUE_LOG_FILE := written
+    try
+        action()
+    finally
+        RESCUE_LOG_FILE := logFile
+    return FileExist(written) ? FileRead(written, "UTF-8") : ""
+}
+Test_FrozenProgramDoesNotFreezeTheRestore() {
+    w := Victim("hang", 100, 100, "mtt frozen in the tray")[1]
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: hidden")
+    T_Freeze(w)
+    said := T_RescueLog(RestoreInEveryWay)
+    Eq(T_FrozenState(w), 1, "the program was still frozen when the clicks had returned (2 = they waited for it)")
+    Eq(Visible(w), 0, "visible while the program is frozen")
+    Eq(Tracked(), 1, "tracked windows")
+    Check(SavedHwnds().Has(w), "the window lost its record")
+    StrReplace(said, " is not responding. Its window will come back when the app responds again.", , , &notices)
+    Eq(notices, 3, "notices about a frozen program")
+    Check(!InStr(said, "refused"), "log: " said)
+
+    T_Wake(w)
+    T_Wait(() => Visible(w), "the window did not come back by itself")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Groups.Count, 0, "tray groups after one more click")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+
+    RestoreInEveryWay() {
+        ClickTray(WM_LBUTTONUP)
+        RestoreAll(OnlyName())
+        RestoreSpecific(OnlyName(), w)
+    }
+}
+Test_FrozenProgramIsNotHidden() {
+    w := Victim("hang", 100, 100, "mtt frozen on screen")[1]
+    T_Freeze(w)
+    said := T_RescueLog(() => HideAndStash(w))
+    Eq(T_FrozenState(w), 1, "the program was still frozen when the hide had returned (2 = it waited for it)")
+    Eq(Visible(w), 1, "visible")
+    Eq(Groups.Count, 0, "tray groups")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+    Check(InStr(said, " is not responding, so its window cannot be hidden now."), "log: " said)
+}
+Test_FrozenProgramInTheRescueDialogGoesToTheTray() {
+    w := Victim("hang", 100, 100, "mtt frozen orphan")[1]
+    T_Orphan([w])
+    T_Freeze(w)
+    said := T_RescueLog(OnRescueRestoreAll)
+    Eq(T_FrozenState(w), 1, "the program was still frozen when Restore All had returned (2 = it waited for it)")
+    Eq(Tracked(), 1, "tracked windows")
+    Check(SavedHwnds().Has(w), "the window lost its record")
+    Check(InStr(said, " is not responding. "), "log: " said)
+}
+Test_FrozenProgramDoesNotFreezeTheExit() {
+    w := Victim("hang", 100, 100, "mtt frozen at exit")[1]
+    HideAndStash(w)
+    T_Freeze(w)
+    T_Exit()
+    Eq(T_FrozenState(w), 1, "the program was still frozen when the exit was done (2 = it waited for it)")
+    Check(SavedHwnds().Has(w), "a window that is still hidden lost its record")
+    T_Wake(w)
+    T_Wait(() => Visible(w), "the window did not come back by itself")
+}
+Test_ProgramIsFrozenFromTheFirstMomentOn() {
+    ; Ask without a pause until Windows counts the program as frozen, after 5 seconds. It does so
+    ; in the middle of one of these questions, and then refuses that one instead of letting it run out.
+    w := Victim("hang", 100, 100, "mtt frozen")[1]
+    Check(!NotResponding(w), "a healthy program counts as frozen")
+    T_Freeze(w)
+    Loop {
+        yes := NotResponding(w)
+        if (T_FrozenState(w) != 1)
+            break
+        Check(yes, "question " A_Index ": a frozen program counts as healthy")
+    } until (DllCall("IsHungAppWindow", "Ptr", w))
+    Eq(T_FrozenState(w), 1, "test setup: still frozen when Windows counts it as frozen")
+    Check(NotResponding(w), "a program that Windows counts as frozen counts as healthy")
+    T_Wake(w)
+    T_Wait(() => !NotResponding(w), "a program that responds again counts as frozen")
 }
 Test_MenuListsWindowsWithTheSameTitle() {
     w := Victim("plain", 100, 100, "Untitled", "Untitled", "Restore &All")

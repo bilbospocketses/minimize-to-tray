@@ -13,7 +13,9 @@
 ;   shell       windows of class WorkerW, like the desktop's
 ;   island, frame, frame32, scaffold, nested, inside
 ;               windows that answer the question for the title bar as real programs do (see hitTests)
-;   click       no windows: clicks the middle mouse button <x> times where the cursor is, and exits
+;   hang        freezes on message 0x8001, for 15 s or until the event "mtt-test-wake-<pid>" is set. The
+;               window's property "mtt-test-frozen" is 1 while it is frozen and 2 after that
+;   click       no windows:clicks the middle mouse button <x> times where the cursor is, and exits
 SetWinDelay(-1)
 
 global mode  := A_Args[1]
@@ -45,6 +47,10 @@ if (mode = "nohide" || mode = "noshow")
     OnMessage(0x0046, OnPosChanging)     ; WM_WINDOWPOSCHANGING
 if (mode = "closeothers")
     OnMessage(0x0018, OnShowWindow)      ; WM_SHOWWINDOW
+if (mode = "hang") {
+    global wakeEvent := DllCall("CreateEventW", "Ptr", 0, "Int", 0, "Int", 0, "Str", "mtt-test-wake-" ProcessExist(), "Ptr")
+    OnMessage(0x8001, OnFreeze)
+}
 
 Loop A_Args.Length - 3 {
     title := A_Args[A_Index + 3]
@@ -80,6 +86,13 @@ OnShowWindow(wParam, lParam, msg, hwnd) {
             g.Destroy()
         }
     }
+}
+
+OnFreeze(wParam, lParam, msg, hwnd) {
+    DllCall("SetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr", 1)
+    DllCall("WaitForSingleObject", "Ptr", wakeEvent, "UInt", 15000)
+    DllCall("SetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr", 2)
+    return 0
 }
 
 MakeShellWindow(title, x, y) {

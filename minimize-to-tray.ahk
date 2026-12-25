@@ -1889,6 +1889,12 @@ HideAndStash(hwnd) {
     title := ""
     try title := WinGetTitle("ahk_id " hwnd)
 
+    ; WinHide would wait until the program responds again, and hotkeys and tray icons with it.
+    if (NotResponding(hwnd)) {
+        NotifyBlocked(procName, "hide", true)
+        return
+    }
+
     ; Register in tray group system (creates group + icon if first window of this type)
     if (!RegisterTrayGroup(hwnd, procName, appPath))
         return  ; ShellNotifyAdd failed twice, error already shown
@@ -1929,21 +1935,49 @@ AppPid(hwnd, pid) {
     return corePid ? corePid : pid
 }
 
-ShowHiddenWindow(hwnd) {
+NotResponding(hwnd) {
+    ; Whether the window's program is frozen. Windows itself only says so after 5 seconds.
+    if (DllCall("IsHungAppWindow", "Ptr", hwnd))
+        return true
+    try
+        SendMessage(0, 0, 0, , hwnd, , , , 2000)    ; WM_NULL
+    catch TimeoutError
+        return true
+    catch {
+        ; The window is gone, or Windows refused the question: at once for an elevated program,
+        ; and for one that starts to count as frozen meanwhile. Only the last is a yes below.
+    }
+    return DllCall("IsHungAppWindow", "Ptr", hwnd) != 0
+}
+
+ShowHiddenWindow(hwnd, &hung := false) {
     ; Returns true when the window is on screen again or no longer exists, false when it is
     ; still hidden (Windows blocks a non-elevated process from showing an elevated window).
+    ; hung is true when it is still hidden because its program does not respond: WinShow would
+    ; wait for that, so the window is only told to come back once it does.
+    hung := false
     if (!DllCall("IsWindow", "Ptr", hwnd))
         return true
-    try WinShow("ahk_id " hwnd)
+    if (hung := NotResponding(hwnd))
+        DllCall("ShowWindowAsync", "Ptr", hwnd, "Int", 5)   ; SW_SHOW
+    else
+        try WinShow("ahk_id " hwnd)
     return !DllCall("IsWindow", "Ptr", hwnd) || DllCall("IsWindowVisible", "Ptr", hwnd) != 0
 }
 
-NotifyBlocked(procName, what) {
+NotifyBlocked(procName, what, hung := false) {
     ; Tell the user why nothing happened. A tray notification, so it never blocks.
-    LogRescue("Windows refused to " what " a window of " procName)
-    TrayTip("Windows did not allow minimize-to-tray to " what " a window of " procName "."
-          . (A_IsAdmin ? "" : "`nIf that app runs as administrator, turn on Run as Administrator in this icon's menu.")
-          , "minimize-to-tray", "Icon!")
+    if (hung) {
+        text := procName . (what = "show"
+              ? " is not responding. Its window will come back when the app responds again."
+              : " is not responding, so its window cannot be hidden now.")
+        LogRescue(text)
+    } else {
+        text := "Windows did not allow minimize-to-tray to " what " a window of " procName "."
+              . (A_IsAdmin ? "" : "`nIf that app runs as administrator, turn on Run as Administrator in this icon's menu.")
+        LogRescue("Windows refused to " what " a window of " procName)
+    }
+    TrayTip(text, "minimize-to-tray", "Icon!")
 }
 
 UntrackWindow(hwnd) {
@@ -1970,10 +2004,10 @@ UntrackWindow(hwnd) {
     Critical(prevCritical)
 }
 
-RestoreWindow(procName, hwnd) {
+RestoreWindow(procName, hwnd, &hung := false) {
     ; Bring one tracked window back. A window that stays hidden keeps its tray entry and
-    ; its record, so it is never lost.
-    if (!ShowHiddenWindow(hwnd))
+    ; its record, so it is never lost. hung: as in ShowHiddenWindow().
+    if (!ShowHiddenWindow(hwnd, &hung))
         return false
     UntrackWindow(hwnd)
     try WinActivate("ahk_id " hwnd)
@@ -2066,8 +2100,8 @@ DestroyGroup(procName) {
 }
 
 RestoreSpecific(procName, hwnd, *) {
-    if (HwndToGroup(hwnd) == procName && !RestoreWindow(procName, hwnd))
-        NotifyBlocked(procName, "show")
+    if (HwndToGroup(hwnd) == procName && !RestoreWindow(procName, hwnd, &hung))
+        NotifyBlocked(procName, "show", hung)
 }
 
 RestoreAll(procName, *) {
@@ -2077,15 +2111,17 @@ RestoreAll(procName, *) {
     ; Work from a copy, top of stack first: windows can close, and new ones can be hidden,
     ; while this runs.
     snapshot := Groups[procName].windows.Clone()
-    blocked := false
+    blocked := false, anyHung := false
     i := snapshot.Length
     while (i >= 1) {
-        if (HwndToGroup(snapshot[i]) == procName && !RestoreWindow(procName, snapshot[i]))
+        if (HwndToGroup(snapshot[i]) == procName && !RestoreWindow(procName, snapshot[i], &hung)) {
             blocked := true
+            anyHung := anyHung || hung
+        }
         i--
     }
     if (blocked)
-        NotifyBlocked(procName, "show")
+        NotifyBlocked(procName, "show", anyHung)
 }
 
 CloseAll(procName, *) {
@@ -2202,8 +2238,8 @@ OnTrayMessage(wParam, lParam, msg, hwnd) {
             DestroyGroup(foundProcName)
             return
         }
-        if (!RestoreWindow(foundProcName, group.windows[group.windows.Length]))
-            NotifyBlocked(foundProcName, "show")
+        if (!RestoreWindow(foundProcName, group.windows[group.windows.Length], &hung))
+            NotifyBlocked(foundProcName, "show", hung)
         return
     }
 
@@ -3155,13 +3191,13 @@ OnRescueRestoreAll(*) {
 }
 
 RescueRestore(entry) {
-    ; Back to view; a window Windows does not let us show goes to the tray instead.
-    if (ShowHiddenWindow(entry.hwnd)) {
+    ; Back to view; a window that cannot be shown now goes to the tray instead.
+    if (ShowHiddenWindow(entry.hwnd, &hung)) {
         HiddenState_Remove(entry.hwnd)
         return
     }
     StashAlreadyHidden(entry)
-    NotifyBlocked(entry.procName, "show")
+    NotifyBlocked(entry.procName, "show", hung)
 }
 
 OnRescueCancel(*) {
