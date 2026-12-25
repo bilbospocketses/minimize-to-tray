@@ -176,7 +176,8 @@ for arg in A_Args {
     }
     if (arg = "--veloapp-uninstall") {
         ShowWindowsBeforeUninstall()
-        DeleteScheduledTask()
+        if (LoginTaskNeedsUpdate(true))     ; not when it starts another copy that still exists
+            DeleteScheduledTask()
         try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
         try RegDeleteKey(APP_REG_KEY)
         ExitApp 0
@@ -280,11 +281,16 @@ ReplaceRunningCopy() {
 
 ShowWindowsBeforeUninstall() {
     ; The uninstaller has already killed the running app, so its windows are still hidden and
-    ; nothing would be left to bring them back.
+    ; nothing would be left to bring them back. While a window stays hidden (one of an elevated
+    ; program, for example), the list stays too: another copy of the app can still offer it.
     ResolveAppDataPaths()
-    for entry in LiveHiddenEntries()
-        ShowHiddenWindow(entry.hwnd)
-    try DirDelete(APP_DATA_DIR, true)
+    allShown := HiddenState_Load()
+    for entry in LiveHiddenEntries() {
+        if (!ShowHiddenWindow(entry.hwnd))
+            allShown := false
+    }
+    if (allShown)
+        try DirDelete(APP_DATA_DIR, true)
 }
 
 ResolveAppDataPaths() {

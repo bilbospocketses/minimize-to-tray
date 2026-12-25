@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A window that refuses to hide no longer gets a tray icon.** A notification explains it instead.
 - **Restore All no longer stops with an error** when a window closes while it runs.
 - **Starting or uninstalling the app while it runs as administrator works.** Windows blocked the request to close the running copy, which ended in a "Could not close the previous instance" prompt. If the running copy still does not close, a message says what to do.
-- **Run on login shows what is really set.** The checkbox changed even when Windows refused the change. A login task whose copy of the app was moved or deleted is now repaired at startup. A task that starts another copy that still exists is left alone, also when the app runs as administrator.
+- **Run on login shows what is really set.** The checkbox changed even when Windows refused the change. A login task whose copy of the app was moved or deleted is now repaired at startup. A task that starts another copy that still exists is left alone, also when the app runs as administrator or is uninstalled.
 - **No endless restarts** when *Run as Administrator* is on and Windows does not grant elevation.
 - **A per-app tray icon that Windows dropped comes back** within 30 seconds, not only when the app's own icon was lost too.
 - **`tray-diag.log` is capped** at 1 MB plus one older file. It grew by about 50 MB a year.

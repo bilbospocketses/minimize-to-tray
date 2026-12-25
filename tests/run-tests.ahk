@@ -51,6 +51,7 @@ T_RunAll() {
         Test_LoginTaskOfAnotherCopyIsLeftAlone,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
+        Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
@@ -101,7 +102,7 @@ Eq(actual, expected, what) => Check(actual == expected, what ": expected <" expe
 Visible(hwnd) => DllCall("IsWindowVisible", "Ptr", hwnd) ? 1 : 0
 T_Setup() {
     Groups.Clear()
-    try FileDelete(HIDDEN_STATE_FILE)
+    HiddenState_AtomicWrite(JsonEncodeHiddenState([]))
     T_ForgetRecords()
     HiddenState_Save([])
 }
@@ -477,13 +478,27 @@ Test_UnreadableDateDoesNotStopTheStart() {
     Check(IsObject(rescueGui), "the rescue dialog did not open")
 }
 Test_TimeOfAHideIgnoresTheUsersCalendar() {
-    ; The suite cannot switch the calendar of Windows. IsoUtc() works on the digits alone.
+    ; The suite cannot switch the calendar of Windows. IsoUtc() works on the digits alone, so
+    ; look in the source that the time is written with it.
+    Check(InStr(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "entry.hiddenAt := IsoUtc(A_NowUTC)"), "the time is not written with IsoUtc()")
     Eq(IsoUtc("20261225010203"), "2026-12-25T01:02:03Z", "stamp")
     from := A_NowUTC
     HiddenState_Append(T_Record(5))
     written := HiddenState_Read()[1].hiddenAt
     stamp := RegExReplace(written, "\D")
     Check(StrLen(written) == 20 && stamp >= from && stamp <= A_NowUTC, "time of the hide: " written)
+}
+Test_UninstallKeepsTheListWhileAWindowStaysHidden() {
+    shy := Victim("noshow", 100, 100, "mtt unshowable at uninstall")[1]
+    plain := Victim("plain", 100, 100, "mtt at uninstall")[1]
+    HideAndStash(shy), HideAndStash(plain)
+    ShowWindowsBeforeUninstall()
+    Eq(Visible(plain), 1, "the window that can be shown")
+    Eq(Visible(shy), 0, "test setup: the other window")
+    Check(SavedHwnds().Has(shy), "a window that is still hidden lost its record")
+    HiddenState_Remove(shy)
+    ShowWindowsBeforeUninstall()
+    Check(!DirExist(APP_DATA_DIR), "the folder is still there after every window was shown")
 }
 T_LoginTask(path) {
     ; As CreateOrUpdateScheduledTask() writes it, but it never starts: it has no trigger.
