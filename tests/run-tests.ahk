@@ -45,6 +45,8 @@ T_RunAll() {
         Test_StateFileOfOlderVersionIsRead,
         Test_FailedStateReadDoesNotDropRecords,
         Test_LockedStateFileIsReadOnceItIsFree,
+        Test_UnreadStateFileIsNeverOverwritten,
+        Test_HotkeysWaitForTheStartToFinish,
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
@@ -367,17 +369,54 @@ Test_FailedStateReadDoesNotDropRecords() {
     Eq(SavedHwnds().Count, 2, "windows in the state file")
 }
 Test_LockedStateFileIsReadOnceItIsFree() {
-    global hiddenRecords
-    HiddenState_Append({ hwnd: 5, pid: 6, procName: "a.exe", procPath: "C:\a.exe", appPath: "C:\a.exe", title: "t" })
-    hiddenRecords := ""     ; as after a new start
+    HiddenState_Append(T_Record(5))
+    T_ForgetRecords()
     held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
     Eq(HiddenState_Records().Length, 0, "test setup: records while the file is locked")
     held.Close()
     Eq(HiddenState_Records().Length, 1, "records once the file is free")
-    hiddenRecords := ""
+    T_ForgetRecords()
     held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
     SetTimer(() => held.Close(), -80)
     Eq(HiddenState_Records().Length, 1, "records when the file is locked for a moment")
+}
+Test_UnreadStateFileIsNeverOverwritten() {
+    HiddenState_Append(T_Record(5))
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    HiddenState_Append(T_Record(6))
+    Eq(HiddenState_Records().Length, 1, "records known while the file is locked")
+    held.Close()
+    HiddenState_Append(T_Record(7))
+    saved := SavedHwnds()
+    for hwnd in [5, 6, 7]
+        Check(saved.Has(hwnd), "record " hwnd " is not in the file")
+
+    ; Free again only between reading the records and saving them.
+    T_ForgetRecords()
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    entries := HiddenState_Records()
+    Eq(entries.Length, 0, "test setup: records while the file is locked")
+    held.Close()
+    Check(HiddenState_Save(entries), "not saved")
+    Eq(SavedHwnds().Count, 3, "records in the file")
+}
+T_Record(hwnd) => { hwnd: hwnd, pid: 6, procName: "a.exe", procPath: "C:\a.exe", appPath: "C:\a.exe", title: "t" }
+T_ForgetRecords() {
+    ; As in a new start.
+    global hiddenRecords := [], hiddenRecordsLoaded := false
+}
+Test_HotkeysWaitForTheStartToFinish() {
+    ; start.ahk writes A_IsSuspended when it exits. An install step exits early.
+    out := T_SANDBOX "\suspended.txt"
+    EnvSet("LOCALAPPDATA", T_SANDBOX "\start")
+    EnvSet("MTT_TEST_OUT", out)
+    for args, expected in Map("--veloapp-obsoleted 1.0.0", "1", "", "0") {
+        try FileDelete(out)
+        RunWait(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
+        Eq(FileExist(out) ? FileRead(out) : "nothing", expected, "A_IsSuspended at the exit of a start with '" args "'")
+    }
+    EnvSet("LOCALAPPDATA", T_SANDBOX)
 }
 Test_RestoreDuringHideDoesNotLoseTheWindow() {
     ; A click on the tray icon after the window got its entry but before it is hidden. Writing

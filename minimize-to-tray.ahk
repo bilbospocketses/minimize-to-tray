@@ -124,7 +124,8 @@ global APP_DATA_DIR        := ""
 global HIDDEN_STATE_FILE   := ""
 global HIDDEN_STATE_TMP    := ""
 global RESCUE_LOG_FILE     := ""
-global hiddenRecords       := ""   ; Array of hidden-window records once loaded (HiddenState_Records)
+global hiddenRecords       := []   ; hidden-window records (HiddenState_Records)
+global hiddenRecordsLoaded := false    ; true once hiddenRecords holds what the state file held
 global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 
 ; v1.0.7 exit flow: default-true so any non-user-initiated exit (logoff, shutdown,
@@ -228,7 +229,7 @@ ReplaceRunningCopy() {
     ; Let a normal (non-elevated) start or uninstall close this copy when it runs elevated.
     if (A_IsAdmin)
         DllCall("user32\ChangeWindowMessageFilterEx", "Ptr", A_ScriptHwnd, "UInt", WM_CLOSE, "UInt", 1, "Ptr", 0, "Int")  ; MSGFLT_ALLOW
-    Suspend(true)       ; no hotkeys before the old copy is gone and this one is set up
+    Suspend(true)       ; no hotkeys before the old copy is gone; Initialize() turns them on
 
     ; A Velopack hook has a time limit and nobody to answer a prompt, so it never waits for long.
     isHook := false
@@ -275,7 +276,6 @@ ReplaceRunningCopy() {
     }
     if (turn)
         turn.Close()
-    Suspend(false)
 }
 
 ShowWindowsBeforeUninstall() {
@@ -473,6 +473,10 @@ Initialize() {
 
     ; OnExit cleanup
     OnExit(Cleanup)
+
+    ; From here on a hidden window is recorded, listed and shown again at exit, so hotkeys may
+    ; run (ReplaceRunningCopy suspended them).
+    Suspend(false)
 
     ; Schedule an asynchronous Velopack update check 5 seconds after start.
     ; Stub-only until updater-helper.exe is built and packaged with the app.
@@ -2360,7 +2364,7 @@ OnWinEvent(hHook, event, hwnd, idObject, idChild, idEventThread, dwmsEventTime) 
 ; OnExit cleanup - restore every hidden window before quitting
 ;==============================================================================
 Cleanup(reason, code) {
-    global Groups, hWinEventHook, cleanupRestoreOnExit, hiddenRecords
+    global Groups, hWinEventHook, cleanupRestoreOnExit
 
     ; Unhook the WinEvent listener first so destroy events during cleanup do not double-fire.
     if (hWinEventHook) {
@@ -2394,8 +2398,7 @@ Cleanup(reason, code) {
             if (!shown.Has(entry.hwnd))
                 left.Push(entry)
         }
-        if (IsObject(hiddenRecords))    ; else the file could not be read: leave it as it is
-            HiddenState_Save(left)      ; once for all of them: each write can take a while
+        HiddenState_Save(left)      ; once for all of them: each write can take a while
     }
     for procName, group in Groups {
         ShellNotifyDelete(group.trayUid)
@@ -2640,20 +2643,41 @@ HiddenState_Read(&complete := true) {
 }
 
 HiddenState_Save(entries) {
-    ; Once the file has been read, hiddenRecords is the truth and the file its mirror: a write
-    ; that fails is made good by the next one.
+    ; hiddenRecords is the truth and the file its mirror: a write that fails is made good by
+    ; the next one. A file that could not be read yet is never overwritten, because it may list
+    ; windows of the last session. Returns true once the records are on disk.
     global hiddenRecords := entries
-    return HiddenState_AtomicWrite(JsonEncodeHiddenState(entries))
+    if (!HiddenState_Load())
+        return false
+    return HiddenState_AtomicWrite(JsonEncodeHiddenState(hiddenRecords))
+}
+
+HiddenState_Load() {
+    ; Bring the file's records into hiddenRecords, once. Records made before the file could be
+    ; read are kept. Returns false while it cannot be read.
+    global hiddenRecords, hiddenRecordsLoaded
+    if (hiddenRecordsLoaded)
+        return true
+    onDisk := HiddenState_Read(&complete)
+    if (!complete)
+        return false
+    known := Map()
+    for entry in hiddenRecords
+        known[entry.hwnd] := true
+    merged := []
+    for entry in onDisk {
+        if (!known.Has(entry.hwnd))
+            merged.Push(entry)
+    }
+    merged.Push(hiddenRecords*)
+    hiddenRecords := merged
+    hiddenRecordsLoaded := true
+    return true
 }
 
 HiddenState_Records() {
     global hiddenRecords
-    if (!IsObject(hiddenRecords)) {
-        entries := HiddenState_Read(&complete)
-        if (!complete)
-            return entries      ; read the file again next time
-        hiddenRecords := entries
-    }
+    HiddenState_Load()
     return hiddenRecords
 }
 
