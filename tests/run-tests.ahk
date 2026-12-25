@@ -544,10 +544,12 @@ Test_ThemePillTooltips() {
     Check(InStr(ThemeHalfTip(other), "Switch to " other), "inactive half: " ThemeHalfTip(other))
 }
 Test_DarkModeFunctionsAreFound() {
-    Check(UxthemeOrdinal(135), "SetPreferredAppMode not found")
-    Check(UxthemeOrdinal(133), "AllowDarkModeForWindow not found")
-    Check(UxthemeOrdinal(136), "FlushMenuThemes not found")
-    Eq(UxthemeOrdinal(135, 17134), 0, "function 135 on Windows 10 1803")
+    ; Windows has them since build 17763; before that the app must not look for them.
+    wanted := WindowsBuild() >= 17763
+    for ordinal, name in Map(133, "AllowDarkModeForWindow", 135, "SetPreferredAppMode", 136, "FlushMenuThemes") {
+        Eq(UxthemeOrdinal(ordinal) != 0, wanted, name " found on build " WindowsBuild())
+        Eq(UxthemeOrdinal(ordinal, 17762), 0, name " on build 17762")
+    }
 }
 Test_DarkModeValueFitsTheWindowsBuild() {
     for build, expected in Map(17763, "1 0", 18361, "1 0", 18362, "2 3", 26100, "2 3")
