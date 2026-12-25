@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.38] - 2026-12-25
+
 ### Fixed
 - **What you type no longer goes to a window you have just hidden.** The hidden window kept the keyboard, so what you typed reached a program you could not see. Now the next open window comes to the front, or the desktop when no other window is open. Only a program that stops responding at that very moment can still keep the keyboard.
 - **Middle-click inside Windows Terminal no longer sends the whole window to the tray.** Terminal calls every spot of its window a title bar, its text and its tabs too. Only the empty part of its tab bar counts now.

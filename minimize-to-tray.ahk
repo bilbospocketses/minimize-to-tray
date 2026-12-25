@@ -62,7 +62,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.37"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.38"       ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
