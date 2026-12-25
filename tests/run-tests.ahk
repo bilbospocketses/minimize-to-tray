@@ -545,10 +545,16 @@ Test_ThemePillTooltips() {
 }
 Test_DarkModeFunctionsAreFound() {
     ; Windows has them since build 17763; before that the app must not look for them.
-    wanted := WindowsBuild() >= 17763
+    ; The build is read here on its own, so that a wrong WindowsBuild() cannot hide itself.
+    RegExMatch(A_OSVersion, "^\d+\.\d+\.(\d+)$", &version)
+    build := Integer(version[1])
+    Eq(WindowsBuild(), build, "WindowsBuild() for " A_OSVersion)
+    wanted := (build >= 17763)
     for ordinal, name in Map(133, "AllowDarkModeForWindow", 135, "SetPreferredAppMode", 136, "FlushMenuThemes") {
-        Eq(UxthemeOrdinal(ordinal) != 0, wanted, name " found on build " WindowsBuild())
+        Eq(UxthemeOrdinal(ordinal) ? 1 : 0, wanted, name " found on build " build)
         Eq(UxthemeOrdinal(ordinal, 17762), 0, name " on build 17762")
+        if (wanted)     ; on an older Windows these numbers may belong to other functions
+            Check(UxthemeOrdinal(ordinal, 17763), name " not found on build 17763")
     }
 }
 Test_DarkModeValueFitsTheWindowsBuild() {
