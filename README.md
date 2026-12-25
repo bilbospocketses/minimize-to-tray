@@ -55,13 +55,13 @@ The app's own always-visible tray icon (separate from the per-app ones) has its 
 
 When you pick **Exit** with windows still in the tray, the app asks whether to **Restore & Exit** (default — bring everything back to the desktop and close), **Leave Hidden** (close the app but keep windows hidden — they'll resurface on the next launch via the rescue dialog), or **Cancel**. With no windows in the tray, Exit closes the app immediately.
 
-Non-user-initiated exits (logoff, shutdown, an in-place Velopack update, or a crash) keep the safe default and restore everything. Hidden windows that don't make it back through that path are recovered on the next launch via the rescue dialog described below.
+Exits you did not ask for (logoff, shutdown, or an in-place Velopack update) restore everything. After a crash the windows stay hidden until the next launch, which offers them in the rescue dialog described below.
 
 ### Crash recovery / rescue mode
 
-If the app exits without cleaning up (force-killed via Task Manager, blue screen, power loss, or the **Leave Hidden** exit choice), the windows it had hidden in the tray stay hidden — not on the taskbar, no per-app tray icon. On the next launch, the app discovers the survivors (validating each one is still alive and the same process), opens a modal **Restore hidden windows** dialog listing what it found, and offers three buttons: **Restore Selected** brings the checked rows back to the desktop and sends the rest to the tray; **Restore All** brings everything back; **Send All to Tray** registers them as tray-managed without re-hiding (you can then interact with each via its per-app tray icon as normal). Closing the dialog without choosing behaves like Send All to Tray.
+If the app exits without cleaning up (a crash, force-killed via Task Manager, or the **Leave Hidden** exit choice), the windows it had hidden in the tray stay hidden — not on the taskbar, no per-app tray icon. On the next launch, the app discovers the survivors (validating each one is still alive and the same process), opens a modal **Restore hidden windows** dialog listing what it found, and offers three buttons: **Restore Selected** brings the checked rows back to the desktop and sends the rest to the tray; **Restore All** brings everything back; **Send All to Tray** registers them as tray-managed without re-hiding (you can then interact with each via its per-app tray icon as normal). Closing the dialog without choosing behaves like Send All to Tray.
 
-Hidden-window state lives in `%LocalAppData%\bilbospocketses\minimize-to-tray\hidden.json` and survives across reboots — as long as the apps themselves are still running. Apps that close (or that the OS closes on logoff / restart) can't be recovered; the rescue dialog filters those out.
+Hidden-window state lives in `%LocalAppData%\bilbospocketses\minimize-to-tray\hidden.json`. Only windows whose apps are still running can be recovered. A logoff or restart closes the apps, so their windows are not offered.
 
 ### About dialog
 
@@ -79,9 +79,9 @@ The About dialog contains:
 
 ### Middle-click on title bars: pass-through in apps that consume the click
 
-Modern apps with custom-drawn title bars (Chrome, Edge, Firefox, File Explorer, Office, VS Code, and others with tab strips) only report their actual drag-handle region as a "title bar" to Windows. If you middle-click on something *inside* their UI — a Chrome/Edge/Firefox tab, an Explorer tab, an Office ribbon — those apps consume the click for their own behavior (typically closing the tab) before our predicate sees it. Middle-clicking on the **empty drag region** at the top of those windows still works for minimizing most of them (but not all).
+Modern apps with custom-drawn title bars (Chrome, Edge, Firefox, File Explorer, Office, VS Code, and others with tab strips) only report their actual drag-handle region as a "title bar" to Windows. If you middle-click on something *inside* their UI — a Chrome/Edge/Firefox tab, an Explorer tab, an Office ribbon — those apps tell Windows that this spot is not a title bar, so minimize-to-tray leaves the click to them (it typically closes the tab). Middle-clicking on the **empty drag region** at the top of those windows still works for minimizing most of them (but not all).
 
-`Win+Shift+Z` is the universal fallback: it works in every app, every time, regardless of how that app handles middle-click.
+`Win+Shift+Z` does not depend on the title bar, so it also works in apps that keep the middle click for themselves. For apps that run as administrator, see [Troubleshooting](#minimizing-fails-on-certain-windows-elevation-mismatch).
 
 ### Theme does not auto-follow live Windows-wide theme changes
 
@@ -113,9 +113,9 @@ Some app + Windows + display-config combinations have intermittently shown the t
 
 If the issue persists with Run as Administrator enabled, please help us diagnose. While the misbehaving window is **focused**:
 
-1. Press **`Shift+Esc`** — the app silently captures the active window's Win32 + DWM state to your clipboard.
+1. Press **`Ctrl+Alt+Win+Z`** — the app silently captures the active window's Win32 + DWM state to your clipboard.
 2. Open a [new issue](https://github.com/bilbospocketses/minimize-to-tray/issues/new) and paste the clipboard contents into the issue body.
-3. Describe what you saw — which trigger (`Win+Shift+Z` or middle-click), what was visible before / after, whether the tray icon appeared, whether `Win+Shift+Z` (the universal fallback) eventually worked, and anything you'd done with the window just before (resized / maximized / moved between monitors).
+3. Describe what you saw — which trigger (`Win+Shift+Z` or middle-click), what was visible before / after, whether the tray icon appeared, whether `Win+Shift+Z` eventually worked, and anything you'd done with the window just before (resized / maximized / moved between monitors).
 4. Note whether **Run as Administrator** was enabled when the issue occurred.
 
 The dump contains window class, title, process name + path, position, Win32 styles, and DWM cloak / system-backdrop state. No personal data beyond the window title (which often contains a file path or document name — feel free to redact before pasting).

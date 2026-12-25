@@ -129,7 +129,7 @@ global hiddenRecordsLoaded := false    ; true once hiddenRecords holds what the 
 global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 
 ; v1.0.7 exit flow: default-true so any non-user-initiated exit (logoff, shutdown,
-; Velopack update, crash) restores hidden windows for safety. User-initiated Exit
+; Velopack update) restores hidden windows for safety. User-initiated Exit
 ; via the tray menu opens a confirmation dialog that may flip this to false.
 global cleanupRestoreOnExit := true
 global exitGui              := 0   ; modal Gui handle for the exit confirmation
