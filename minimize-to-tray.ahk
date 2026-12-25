@@ -2667,18 +2667,19 @@ ParseHiddenEntry(obj) {
         entry.hwnd := Integer(m[1])
     if RegExMatch(obj, '"pid"\s*:\s*(\d+)', &m)
         entry.pid := Integer(m[1])
-    ; String fields (greedy match up to closing quote, respecting backslash escapes)
-    if RegExMatch(obj, '"procName"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    ; String fields (match up to closing quote, respecting backslash escapes). "*+" never goes
+    ; back, so a very long title does not reach the limits of the regular expression.
+    if RegExMatch(obj, '"procName"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.procName := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"procPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"procPath"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.procPath := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"appPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"appPath"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.appPath := JsonUnescapeString(m[1])
     if (entry.appPath == "")
         entry.appPath := entry.procPath     ; written by a version before 1.0.34
-    if RegExMatch(obj, '"title"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"title"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.title := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"hiddenAt"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"hiddenAt"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.hiddenAt := JsonUnescapeString(m[1])
     if (entry.hwnd == 0)
         return ""    ; required field missing - drop entry

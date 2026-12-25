@@ -38,10 +38,12 @@ T_RunAll() {
         Test_ClosedWindowLeavesTheTray,
         Test_RescueDropsWindowsClosedWhileDialogOpen,
         Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile,
+        Test_RescueOffersAWindowWhoseProgramWasRenamed,
         Test_ExitRestoresWindowsWaitingInRescueDialog,
         Test_ExitKeepsRecordOfWindowsItCouldNotShow,
         Test_LeaveHiddenShowsWindowsThatCannotBeRecorded,
         Test_StateFileRoundTripsAwkwardTitles,
+        Test_StateFileRoundTripsVeryLongTitles,
         Test_StateFileOfOlderVersionIsRead,
         Test_FailedStateReadDoesNotDropRecords,
         Test_LockedStateFileIsReadOnceItIsFree,
@@ -130,9 +132,10 @@ T_Teardown() {
         ShellNotifyDelete(group.trayUid)
     Groups.Clear()
 }
-Victim(mode, x, y, titles*) {
+Victim(mode, x, y, titles*) => VictimOf(A_AhkPath, mode, x, y, titles)
+VictimOf(program, mode, x, y, titles) {
     ; Start a victim process and return its window handles, in title order.
-    cmd := Format('"{1}" "{2}" {3} {4} {5}', A_AhkPath, T_VICTIM, mode, x, y)
+    cmd := Format('"{1}" "{2}" {3} {4} {5}', program, T_VICTIM, mode, x, y)
     for t in titles
         cmd .= ' "' t '"'
     Run(cmd, , , &pid)
@@ -325,6 +328,20 @@ Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile() {
     Eq(Visible(w[1]), 1, "orphan visible")
     Check(SavedHwnds().Has(w[2]), "the window hidden while the dialog was open lost its record")
 }
+Test_RescueOffersAWindowWhoseProgramWasRenamed() {
+    ; Windows goes on reporting the old path of a running program, so the window is still known by it.
+    was := T_SANDBOX "\old-name.exe", now := T_SANDBOX "\new-name.exe"
+    FileCopy(A_AhkPath, was)
+    w := VictimOf(was, "plain", 100, 100, ["mtt renamed program"])
+    HideAndStash(w[1])
+    FileMove(was, now)
+    ShellNotifyDelete(Only().trayUid)
+    Groups.Clear()
+    RescueOrphanedWindows()
+    Check(IsObject(rescueGui), "the rescue dialog did not open")
+    OnRescueRestoreAll()
+    Eq(Visible(w[1]), 1, "visible after Restore All")
+}
 Test_ExitRestoresWindowsWaitingInRescueDialog() {
     w := Victim("plain", 100, 100, "mtt orphan at exit")
     T_Orphan(w)
@@ -374,6 +391,34 @@ Test_StateFileRoundTripsAwkwardTitles() {
         Eq(e.title, titles[i], "title " i)
         Eq(e.pid, 7, "pid " i)
     }
+}
+Test_StateFileRoundTripsVeryLongTitles() {
+    ; A web page can give its window such a title.
+    titles := [T_Repeat("a", 10000), T_Repeat('"', 5000), T_Repeat("\", 5000)]
+    for i, t in titles {
+        entry := T_Record(1000 + i)
+        entry.title := t
+        HiddenState_Append(entry)
+        back := HiddenState_Read(&complete)
+        Check(complete, "the file cannot be read after title " i)
+        Eq(back.Length, i, "entries after title " i)
+        if (back.Length == i)
+            Check(back[i].title == t, "title " i " came back changed, with " StrLen(back[i].title) " characters")
+    }
+
+    ; Written by an older version, which could not read it back.
+    entry := T_Record(5)
+    entry.title := titles[2], entry.hiddenAt := "2026-01-01T00:00:00Z"
+    Check(HiddenState_AtomicWrite(JsonEncodeHiddenState([entry])), "test setup: the file was not written")
+    T_ForgetRecords()
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6", "records after one was added to such a file")
+}
+T_Repeat(text, times) {
+    out := ""
+    Loop times
+        out .= text
+    return out
 }
 Test_StateFileOfOlderVersionIsRead() {
     e := JsonDecodeHiddenState('{"version":1,"windows":[{"hwnd":5,"pid":6,"procName":"a.exe","procPath":"C:\\a.exe","title":"t","hiddenAt":"2026-01-01T00:00:00Z"}]}')
