@@ -44,10 +44,16 @@ T_RunAll() {
         Test_StateFileRoundTripsAwkwardTitles,
         Test_StateFileOfOlderVersionIsRead,
         Test_FailedStateReadDoesNotDropRecords,
+        Test_LockedStateFileIsReadOnceItIsFree,
+        Test_RestoreDuringHideDoesNotLoseTheWindow,
+        Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
         Test_DiagLogIsCapped,
         Test_IconExtractionDoesNotLeak,
     ]
+    ; The app's own timers would run in the middle of a test.
+    for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
+        SetTimer(timer, 0)
     failed := 0
     for fn in tests {
         global T_Checks := 0, T_Problems := []
@@ -315,22 +321,26 @@ Test_LeaveHiddenShowsWindowsThatCannotBeRecorded() {
     global HIDDEN_STATE_FILE, cleanupRestoreOnExit
     w := Victim("plain", 100, 100, "mtt leave hidden")
     HideAndStash(w[1])
-    file := HIDDEN_STATE_FILE
+    stateFile := HIDDEN_STATE_FILE
     cleanupRestoreOnExit := false
     T_Exit()
     Eq(Visible(w[1]), 0, "visible after Leave Hidden with a good state file")
     HIDDEN_STATE_FILE := T_SANDBOX "\no such folder\hidden.json"
     RegisterTrayGroup(w[1], "again.exe", A_AhkPath)
     T_Exit()
-    HIDDEN_STATE_FILE := file
+    HIDDEN_STATE_FILE := stateFile
     cleanupRestoreOnExit := true
     Eq(Visible(w[1]), 1, "visible after Leave Hidden with nowhere to record it")
 }
 T_Exit() {
-    ; Cleanup() is the OnExit handler. Keep the destroy hook: later tests need it.
+    ; Cleanup() is the OnExit handler. Keep what later tests need: the destroy hook, and this
+    ; thread's own settings.
     global hWinEventHook
     hook := hWinEventHook, hWinEventHook := 0
+    wasCritical := A_IsCritical, winDelay := A_WinDelay
     Cleanup("Menu", 0)
+    Critical(wasCritical)
+    SetWinDelay(winDelay)
     hWinEventHook := hook
 }
 Test_StateFileRoundTripsAwkwardTitles() {
@@ -356,6 +366,67 @@ Test_FailedStateReadDoesNotDropRecords() {
     HideAndStash(w[2])
     Eq(SavedHwnds().Count, 2, "windows in the state file")
 }
+Test_LockedStateFileIsReadOnceItIsFree() {
+    global hiddenRecords
+    HiddenState_Append({ hwnd: 5, pid: 6, procName: "a.exe", procPath: "C:\a.exe", appPath: "C:\a.exe", title: "t" })
+    hiddenRecords := ""     ; as after a new start
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    Eq(HiddenState_Records().Length, 0, "test setup: records while the file is locked")
+    held.Close()
+    Eq(HiddenState_Records().Length, 1, "records once the file is free")
+    hiddenRecords := ""
+    held := FileOpen(HIDDEN_STATE_FILE, "r -rwd")
+    SetTimer(() => held.Close(), -80)
+    Eq(HiddenState_Records().Length, 1, "records when the file is locked for a moment")
+}
+Test_RestoreDuringHideDoesNotLoseTheWindow() {
+    ; A click on the tray icon after the window got its entry but before it is hidden. Writing
+    ; the record walks the list of records in between, so that is where the click comes.
+    global hiddenRecords
+    w := Victim("plain", 100, 100, "mtt restored too early")
+    seen := ""
+    hiddenRecords := T_WatchedRecords()
+    hiddenRecords.onWalk := ClickEarly
+    HideAndStash(w[1])
+    Eq(seen, "visible, in the tray", "test setup: the window at the click")
+    Check(Visible(w[1]) || HwndToGroup(w[1]) != "", "the window is hidden and has no tray entry")
+
+    ClickEarly() {
+        name := HwndToGroup(w[1])
+        seen := (Visible(w[1]) ? "visible" : "hidden") ", " (name != "" ? "in the tray" : "not in the tray")
+        if (name != "")
+            RestoreWindow(name, w[1])
+    }
+}
+class T_WatchedRecords extends Array {
+    ; Calls onWalk once, when the list is walked for the first time.
+    onWalk := ""
+    __Enum(n) {
+        action := this.onWalk
+        this.onWalk := ""
+        if (action)
+            action()
+        return super.__Enum(n)
+    }
+}
+Test_ExitWritesTheStateFileOnce() {
+    ; Each failed write takes 200 ms, so one write per window would show.
+    global HIDDEN_STATE_FILE, RESCUE_LOG_FILE
+    w := Victim("plain", 100, 100, "mtt exit 1", "mtt exit 2", "mtt exit 3")
+    for hwnd in w
+        HideAndStash(hwnd)
+    stateFile := HIDDEN_STATE_FILE, logFile := RESCUE_LOG_FILE
+    HIDDEN_STATE_FILE := T_SANDBOX "\no such folder\hidden.json"
+    RESCUE_LOG_FILE := T_SANDBOX "\exit-writes.log"
+    T_Exit()
+    HIDDEN_STATE_FILE := stateFile, RESCUE_LOG_FILE := logFile
+    writes := 0
+    Loop Read T_SANDBOX "\exit-writes.log"
+        writes += InStr(A_LoopReadLine, "no such folder") ? 1 : 0
+    Eq(writes, 1, "failed writes logged during the exit")
+    for i, hwnd in w
+        Eq(Visible(hwnd), 1, "window " i " visible after exit")
+}
 Test_MissingGroupIconIsAddedAgain() {
     w := Victim("plain", 100, 100, "mtt icon lost")
     HideAndStash(w[1])
@@ -363,7 +434,9 @@ Test_MissingGroupIconIsAddedAgain() {
     Check(DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon present")
     ShellNotifyDelete(uid)
     Check(!DiagProbeIconExists(scriptGuiHwnd, uid), "test setup: icon gone")
-    DiagHeartbeat()
+    wasCritical := A_IsCritical
+    DiagHeartbeat()     ; made for a thread of its own: it leaves Critical on
+    Critical(wasCritical)
     Check(DiagProbeIconExists(scriptGuiHwnd, uid), "icon still missing after a heartbeat")
 }
 Test_DiagLogIsCapped() {
