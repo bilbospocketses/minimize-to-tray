@@ -115,6 +115,21 @@ foreach ($field in @('FileVersion', 'ProductVersion')) {
 }
 Write-Host ('      version : ' + $mainVerInfo.FileVersion + ' (file), ' + $mainVerInfo.ProductVersion + ' (product)')
 
+# Every file the script names in a FileInstall must be inside the exe. Ahk2Exe embeds one only
+# when its line STARTS with FileInstall, and says nothing about one it skipped.
+$exeText = [System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes($mainExePath))
+$embedded = @([regex]::Matches([System.IO.File]::ReadAllText($srcAhk), 'FileInstall\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+if ($embedded.Count -eq 0) {
+    throw "No FileInstall found in $srcAhk, so the check for embedded files has nothing to check."
+}
+foreach ($file in $embedded) {
+    # The resource is named after the path, in capitals.
+    if ($exeText.IndexOf($file.ToUpperInvariant(), [System.StringComparison]::Ordinal) -lt 0) {
+        throw "$mainExeName does not contain $file. In minimize-to-tray.ahk its FileInstall must be the first word on the line."
+    }
+}
+Write-Host ('      embedded: ' + ($embedded -join ', '))
+
 # ---- Stage 2: dotnet publish updater-helper --------------------------------
 $helperExeName = 'updater-helper.exe'
 $helperOutDir  = Join-Path $stagingDir '_helper_publish'
