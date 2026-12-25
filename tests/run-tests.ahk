@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #Warn All, StdOut
-; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse and open windows,
-; so run them on a machine (or VM) nobody is using:
+; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse, press keys and open
+; windows, so run them on a machine (or VM) nobody is using:
 ;
 ;   AutoHotkey64.exe /ErrorStdOut tests\run-tests.ahk [results-file]
 ;
@@ -13,7 +13,8 @@
 global T_RESULTS := A_Args.Length ? A_Args[1] : A_ScriptDir "\results.txt"
 global T_SANDBOX := A_Temp "\mtt-tests-" ProcessExist()
 global T_VICTIM  := A_ScriptDir "\victim.ahk"
-global T_Checks := 0, T_Problems := [], T_Pids := []
+global T_Checks := 0, T_Problems := [], T_Pids := [], T_KeysDown := []
+global VK_SHIFT := 0x10, VK_CONTROL := 0x11, VK_ALT := 0x12, VK_ESCAPE := 0x1B, VK_Z := 0x5A, VK_LWIN := 0x5B, VK_F24 := 0x87
 try FileDelete(T_RESULTS)
 DirCreate(T_SANDBOX)
 EnvSet("LOCALAPPDATA", T_SANDBOX)
@@ -26,6 +27,13 @@ T_RunAll()
 T_RunAll() {
     tests := [
         Test_TitleBarHitTestUsesScreenCoordinates,
+        Test_OnlyTheRealTitleBarOfWindowsTerminalCounts,
+        Test_TitleBarIsFoundWhicheverWindowOwnsIt,
+        Test_MiddleClickHidesTheWindowItWasOn,
+        Test_MiddleClickWorksAfterTheAppWasBusy,
+        Test_HoldingTheHotkeyHidesOneWindow,
+        Test_HoldingTheDiagnosticKeysWritesOnce,
+        Test_ShiftEscIsLeftToOtherPrograms,
         Test_HideAndRestoreRoundTrip,
         Test_SecondHideOfSameWindowIsNotCountedTwice,
         Test_ReshownWindowCanBeHiddenAgain,
@@ -121,6 +129,8 @@ T_Setup() {
 }
 T_Teardown() {
     global T_Pids
+    while (T_KeysDown.Length)
+        T_KeyUp(T_KeysDown[T_KeysDown.Length])
     try CloseRescue()
     for pid in T_Pids {
         try ProcessClose(pid)
@@ -159,6 +169,61 @@ VictimOf(program, mode, x, y, titles) {
     }
     Sleep(100)
     return hwnds
+}
+T_Wait(condition, what) {
+    ; Wait for something that comes by itself. Gives up after a minute, so that the run goes on.
+    Loop 3000 {
+        if (condition())
+            break
+        Sleep(20)
+    }
+    Check(condition(), what)
+}
+T_PointAt(x, y, hwnd, onChild := false) {
+    ; Put the cursor there, and make sure that it is over that window and over a child of it or not.
+    WinActivate(hwnd)
+    DllCall("SetCursorPos", "Int", x, "Int", y)
+    Sleep(50)
+    MouseGetPos(, , &under, &child, 3)
+    Eq(under, hwnd, "test setup: window under the cursor")
+    Eq(child ? 1 : 0, onChild ? 1 : 0, "test setup: a child window under the cursor")
+}
+T_PointAtTitle(hwnd) {
+    WinGetPos(&x, &y, &w, , hwnd)
+    T_PointAt(x + w // 2, y + 12, hwnd)
+}
+; The app's hotkeys run in this process, on top of the test, which goes on only when they have
+; returned. While one of them waits for its key to come up, a timer or another hotkey still runs,
+; so in those tests one of these presses the keys, looks at the result and lets go of the keys.
+T_KeyDown(vk) {
+    T_KeysDown.Push(vk)
+    T_SendKey(vk, 0)
+}
+T_KeyUp(vk) {
+    i := T_KeysDown.Length
+    while (i >= 1) {
+        if (T_KeysDown[i] == vk)
+            T_KeysDown.RemoveAt(i)
+        i--
+    }
+    T_SendKey(vk, 2)    ; KEYEVENTF_KEYUP
+}
+T_SendKey(vk, flags) {
+    scan := DllCall("MapVirtualKeyW", "UInt", vk, "UInt", 0, "UInt")
+    DllCall("keybd_event", "UChar", vk, "UChar", scan, "UInt", flags | (vk = VK_LWIN ? 1 : 0), "Ptr", 0)    ; 1 = KEYEVENTF_EXTENDEDKEY
+}
+T_AfterTheKeys(modifiers, action) {
+    ; Call action once the app has seen every key sent so far. Hotkeys arrive in the order of the
+    ; key presses, so one more of them, which only this uses, comes after all the others.
+    ; modifiers: those that are down now.
+    Hotkey(modifiers "F24", Arrived, "On")
+    T_KeyDown(VK_F24)
+    T_KeyUp(VK_F24)
+
+    Arrived(name) {
+        Hotkey(name, "Off")
+        action()
+    }
 }
 Only() {
     ; The single tracked group (every victim runs under the same process name).
@@ -203,6 +268,183 @@ Test_TitleBarHitTestUsesScreenCoordinates() {
     DllCall("SetCursorPos", "Int", x + w // 2, "Int", y + h // 2)
     Sleep(50)
     Check(!MouseOverTitleBar(), "cursor in the middle of the window counts as title bar")
+}
+Test_OnlyTheRealTitleBarOfWindowsTerminalCounts() {
+    ; Its top window calls every spot a title bar.
+    w := Victim("island", 420, 160, "mtt terminal")[1]
+    WinGetClientPos(&x, &y, &width, &height, w)
+    T_PointAt(x + width // 4, y + height // 2, w)
+    Check(!MouseOverTitleBar(), "a spot inside the window, where only the top window says so, counts as title bar")
+    T_PointAt(x + width * 3 // 4, y + height // 2, w, true)
+    Check(MouseOverTitleBar(), "the empty part of the tab bar, a child window, is not recognized")
+    T_PointAtTitle(w)
+    Check(MouseOverTitleBar(), "a title bar outside the client area is not recognized")
+}
+Test_TitleBarIsFoundWhicheverWindowOwnsIt() {
+    for kind, what in Map("frame", "a child that says no over a top window that says yes (Settings)"
+                        , "frame32", "a child of a 32-bit program that says transparent over a top window that says yes"
+                        , "scaffold", "a child that says yes over a top window that says no (File Explorer)"
+                        , "nested", "a transparent child of a 32-bit program over a child that says yes") {
+        w := Victim(kind, 60 + A_Index * 60, 60 + A_Index * 60, "mtt " kind)[1]
+        WinGetClientPos(&x, &y, &width, &height, w)
+        T_PointAt(x + width * 3 // 4, y + height // 2, w, true)
+        Check(MouseOverTitleBar(), "not recognized: " what)
+    }
+}
+Test_MiddleClickHidesTheWindowItWasOn() {
+    ; The mouse can have moved on by the time the click is handled.
+    clicked := Victim("plain", 420, 160, "mtt clicked")[1]
+    other   := Victim("plain", 40, 420, "mtt moved to")[1]
+    T_PointAtTitle(clicked)
+    Check(MouseOverTitleBar(), "test setup: the title bar is not recognized")
+    T_PointAtTitle(other)
+    MinimizeUnderCursor()
+    Eq(Visible(clicked), 0, "the clicked window is visible")
+    Eq(Visible(other), 1, "the window the mouse moved to is visible")
+
+    ; A title bar of a window that lies inside another one without being marked as its child: the
+    ; outer one is hidden. At 0,0 the inner one is in sight whether Windows places it by the
+    ; screen or by the outer window.
+    outer := Victim("inside", 0, 0, "mtt outer")[1]
+    inner := DllCall("FindWindowExW", "Ptr", outer, "Ptr", 0, "Ptr", 0, "Ptr", 0, "Ptr")
+    WinActivate(outer)
+    WinGetPos(&x, &y, &width, &height, inner)
+    DllCall("SetCursorPos", "Int", x + width // 2, "Int", y + height // 2)
+    Sleep(50)
+    MouseGetPos(, , &under)
+    Eq(under, inner, "test setup: the inner window is under the cursor and counts as a top window")
+    Check(MouseOverTitleBar(), "the title bar of the inner window is not recognized")
+    MinimizeUnderCursor()
+    Eq(Visible(outer), 0, "the outer window is visible")
+}
+Test_MiddleClickWorksAfterTheAppWasBusy() {
+    ; Windows drops a mouse hook that answers too late too often. Nobody answers while this thread
+    ; is blocked, as in a slow file or shell call: it is, until the other process has clicked 12
+    ; times and is gone.
+    busy  := Victim("plain", 420, 160, "mtt clicked while busy")[1]
+    after := Victim("plain", 40, 420, "mtt clicked after that")[1]
+    T_PointAtTitle(busy)
+    clicks := '"' A_AhkPath '" "' T_VICTIM '" click '
+    Run(clicks "12 0", , , &pid)
+    clicker := DllCall("OpenProcess", "UInt", 0x00100000, "Int", 0, "UInt", pid, "Ptr")    ; SYNCHRONIZE
+    DllCall("WaitForSingleObject", "Ptr", clicker, "UInt", 0xFFFFFFFF)
+    DllCall("CloseHandle", "Ptr", clicker)
+    try {
+        T_PointAtTitle(after)
+        RunWait(clicks "1 0")
+        T_Wait(() => !Visible(after), "a middle-click on a title bar does nothing any more")
+    } finally {
+        Suspend(true), Suspend(false)       ; sets the hook again if it is gone
+    }
+}
+Test_HoldingTheHotkeyHidesOneWindow() {
+    w := Victim("plain", 100, 100, "mtt held 1", "mtt held 2", "mtt held 3", "mtt held 4")
+    presses := 0, ticks := 0, whileHeld := -1, handled := false
+    T_KeyDown(VK_LWIN), T_KeyDown(VK_SHIFT)
+    SetTimer(HoldZ, 40)
+    while (whileHeld < 0)
+        Sleep(10)
+    Eq(whileHeld, 1, "windows hidden by one press, held down")
+
+    T_Wait(OursInFront, "test setup: no window of the test comes to the front")
+    T_KeyDown(VK_Z), T_KeyUp(VK_Z)
+    T_AfterTheKeys("#+", () => handled := true)
+    while (!handled)
+        Sleep(10)
+    Eq(Hidden(), 2, "windows hidden after a second press")
+
+    HoldZ() {
+        ticks++
+        if (Hidden() > 1 || presses >= 10 || ticks > 750) {     ; 750: the hotkey does nothing at all
+            SetTimer(HoldZ, 0)
+            T_AfterTheKeys("#+", LetGo)
+        } else if (OursInFront() && (presses = 0 || Hidden() = 1)) {
+            T_KeyDown(VK_Z)
+            presses++
+        }
+    }
+    LetGo() {
+        T_KeyUp(VK_Z)
+        whileHeld := Hidden()
+    }
+    Hidden() {
+        n := 0
+        for hwnd in w
+            n += Visible(hwnd) ? 0 : 1
+        return n
+    }
+    OursInFront() {
+        ; Only the test's own windows may be hidden. Brings one to the front when none is there.
+        for hwnd in w {
+            if (Visible(hwnd) && WinActive(hwnd))
+                return true
+        }
+        for hwnd in w {
+            if (Visible(hwnd)) {
+                WinActivate(hwnd)
+                return WinActive(hwnd) != 0
+            }
+        }
+        return false
+    }
+}
+Test_HoldingTheDiagnosticKeysWritesOnce() {
+    w := Victim("plain", 100, 100, "mtt diagnosed")[1]
+    WinActivate(w)
+    WinWaitActive(w)
+    saved := ClipboardAll()
+    A_Clipboard := "before"
+    presses := 0, ticks := 0, written := "", afterwards := "", done := false
+    try {
+        T_KeyDown(VK_CONTROL), T_KeyDown(VK_ALT), T_KeyDown(VK_LWIN)
+        SetTimer(HoldZ, 40)
+        while (!done)
+            Sleep(10)
+    } finally {
+        A_Clipboard := saved
+    }
+    Eq(SubStr(written, 1, 27), "minimize-to-tray diagnostic", "start of the text on the clipboard")
+    Eq(afterwards, "marker", "clipboard while the keys are still held")
+
+    HoldZ() {
+        if (presses = 1 && written = "") {
+            text := A_Clipboard
+            if (text = "before" && ++ticks < 250)       ; 250: the hotkey does nothing at all
+                return
+            written := text
+            A_Clipboard := "marker"
+        }
+        if (presses <= 10) {
+            T_KeyDown(VK_Z)
+            presses++
+        } else {
+            SetTimer(HoldZ, 0)
+            T_AfterTheKeys("^!#", LetGo)
+        }
+    }
+    LetGo() {
+        afterwards := A_Clipboard
+        T_KeyUp(VK_Z)
+        done := true
+    }
+}
+Test_ShiftEscIsLeftToOtherPrograms() {
+    ; It opens the task manager of Chrome and Edge.
+    w := Victim("plain", 100, 100, "mtt gets the key")[1]
+    WinActivate(w)
+    WinWaitActive(w)
+    saved := ClipboardAll()
+    A_Clipboard := "marker"
+    handled := false
+    try {
+        T_KeyDown(VK_SHIFT), T_KeyDown(VK_ESCAPE), T_KeyUp(VK_ESCAPE)
+        T_AfterTheKeys("+", () => handled := true)
+        while (!handled)
+            Sleep(10)
+        Eq(A_Clipboard, "marker", "clipboard after Shift+Esc")
+    } finally {
+        A_Clipboard := saved
+    }
 }
 Test_HideAndRestoreRoundTrip() {
     w := Victim("plain", 100, 100, "mtt one", "mtt two")

@@ -137,15 +137,24 @@ global exitGui              := 0   ; modal Gui handle for the exit confirmation
 ;==============================================================================
 ; Triggers
 ;==============================================================================
-#+z::MinimizeFocused()
+#+z:: {
+    MinimizeFocused()
+    KeyWait("z")        ; holding the keys hides one window
+}
 
 ; v1.0.7 diagnostic hotkey. Dumps the active window's Win32 + DWM state to the
 ; clipboard so we can characterize windows where WinHide is silently ignored
 ; (Electron / Chromium with Win11 system backdrops). User runs against the target
 ; app, then pastes the clipboard contents. No UI feedback - the paste itself is
 ; the verification. Feeds v1.0.8's Electron-minimize fix design.
-+Esc::DumpActiveWindow()
+^!#z:: {
+    DumpActiveWindow()
+    KeyWait("z")        ; holding the keys writes the clipboard once
+}
 
+; Windows waits 300 ms for an answer about a click. After several late ones it drops the mouse
+; hook without a word, and middle-click is dead until a restart.
+#HotIfTimeout 200
 #HotIf MouseOverTitleBar()
 MButton::MinimizeUnderCursor()
 #HotIf
@@ -1653,44 +1662,98 @@ HideRequestRefusal(target) {
 }
 
 MouseOverTitleBar() {
-    global WM_NCHITTEST, HTCAPTION
+    ; The cursor is on a title bar when the window right under it says so (the empty title bar of
+    ; File Explorer is a child window) or when the top window does (in Settings a child window
+    ; that says no lies over the title bar). A child that answers "transparent" passes the
+    ; question to its parent. On true, the window to hide is the Last Found Window, which
+    ; AutoHotkey hands to the hotkey.
+    global HTCAPTION
+    static HTTRANSPARENT := -1, GA_PARENT := 1
 
-    MouseGetPos(, , &hwnd)
-    if (!hwnd)
+    MouseGetPos(, , &top, &hwnd, 3)     ; 3 = the child window itself, by its handle
+    if (!top)
         return false
+    deadline := A_TickCount + 150       ; for all questions together; below #HotIfTimeout
+    while (hwnd && hwnd != top) {
+        answer := HitTest(hwnd, deadline)
+        if (answer == "")
+            return false
+        if (answer == HTCAPTION)
+            return WinExist("ahk_id " RootOf(top)) != 0
+        if (answer != HTTRANSPARENT)
+            break
+        hwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", GA_PARENT, "Ptr")
+    }
+    if (HitTest(top, deadline) != HTCAPTION)
+        return false
+    ; Windows Terminal's top window calls everything a title bar, its text and its tabs too. The
+    ; empty part of its tab bar is a child window, and a separate title bar is outside the client area.
+    cls := ""
+    try cls := WinGetClass("ahk_id " top)
+    if (cls == "CASCADIA_HOSTING_WINDOW_CLASS" && CursorInClientArea(top))
+        return false
+    return WinExist("ahk_id " RootOf(top)) != 0
+}
+
+RootOf(hwnd) {
+    ; A window put inside another one without being marked as its child is a top window for
+    ; MouseGetPos. The one to hide is the outermost.
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")   ; GA_ROOT
+    return root ? root : hwnd
+}
+
+HitTest(hwnd, deadline) {
+    ; What the window calls the spot under the cursor (HTCAPTION, HTCLIENT, ...), or "" when it
+    ; does not answer in time.
+    global WM_NCHITTEST
 
     ; WM_NCHITTEST takes SCREEN coordinates, as the target window itself sees them.
     ; MouseGetPos is not usable for that: it reports positions relative to the ACTIVE
     ; window's client area by default. Reading the cursor under the target's own DPI
     ; awareness keeps the point right on monitors with different scaling.
     pt := Buffer(8, 0)
-    ctx := DllCall("GetWindowDpiAwarenessContext", "Ptr", hwnd, "Ptr")
-    prev := ctx ? DllCall("SetThreadDpiAwarenessContext", "Ptr", ctx, "Ptr") : 0
+    prev := UseScalingOf(hwnd)
     ok := DllCall("GetCursorPos", "Ptr", pt)
-    if (prev)
-        DllCall("SetThreadDpiAwarenessContext", "Ptr", prev, "Ptr")
-    if (!ok)
-        return false
+    RestoreScaling(prev)
+    timeLeft := deadline - A_TickCount
+    if (!ok || timeLeft <= 0)
+        return ""
     x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
 
     lParam := ((y & 0xFFFF) << 16) | (x & 0xFFFF)
-    try {
-        result := SendMessage(WM_NCHITTEST, 0, lParam, , "ahk_id " hwnd, , , , 200)
-    } catch {
-        return false
-    }
-    return result == HTCAPTION
+    try
+        ; A 32-bit program's -1 arrives as 0xFFFFFFFF.
+        return SendMessage(WM_NCHITTEST, 0, lParam, , "ahk_id " hwnd, , , , timeLeft) << 32 >> 32
+    catch
+        return ""
+}
+
+CursorInClientArea(hwnd) {
+    pt := Buffer(8, 0), area := Buffer(16, 0)
+    prev := UseScalingOf(hwnd)
+    ok := DllCall("GetCursorPos", "Ptr", pt)
+       && DllCall("ScreenToClient", "Ptr", hwnd, "Ptr", pt)
+       && DllCall("GetClientRect", "Ptr", hwnd, "Ptr", area)
+    RestoreScaling(prev)
+    x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
+    return ok && x >= 0 && y >= 0 && x < NumGet(area, 8, "Int") && y < NumGet(area, 12, "Int")
+}
+
+UseScalingOf(hwnd) {
+    ; Screen positions are the ones the window itself sees, until RestoreScaling() gets what this
+    ; returned.
+    ctx := DllCall("GetWindowDpiAwarenessContext", "Ptr", hwnd, "Ptr")
+    return ctx ? DllCall("SetThreadDpiAwarenessContext", "Ptr", ctx, "Ptr") : 0
+}
+
+RestoreScaling(prev) {
+    if (prev)
+        DllCall("SetThreadDpiAwarenessContext", "Ptr", prev, "Ptr")
 }
 
 MinimizeUnderCursor() {
-    MouseGetPos(, , &hwnd)
-    if (!hwnd)
-        return
-    ; Resolve to the top-level window (in case the click landed on a child control).
-    rootHwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")  ; GA_ROOT = 2
-    if (rootHwnd)
-        HideAndStash(rootHwnd)
-    else
+    ; The window MouseOverTitleBar() found. The cursor may be over another one by now.
+    if (hwnd := WinExist())
         HideAndStash(hwnd)
 }
 
@@ -1777,7 +1840,7 @@ DumpActiveWindow() {
     }
 
     ; Build the dump.
-    out := "minimize-to-tray Shift+Esc diagnostic`r`n"
+    out := "minimize-to-tray diagnostic`r`n"
          . "==========================================`r`n"
          . "Captured:        " FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ") "`r`n"
          . "App version:     " APP_VERSION "`r`n"
