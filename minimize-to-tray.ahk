@@ -342,6 +342,7 @@ Initialize() {
 
     ; Register handler for tray callback message (WM_TRAYCALLBACK = 0x0401).
     OnMessage(WM_TRAYCALLBACK, OnTrayMessage)
+    OnMessage(0x004E, OnCheckboxDrawn)      ; WM_NOTIFY. Not a control's OnNotify: that does not come while the tray menu is open
 
     ; Register TaskbarCreated so we re-add tray icons when explorer (re)creates
     ; the notification area — covers the logon race (task fires before explorer
@@ -3475,6 +3476,39 @@ ApplyDarkModeToGui(guiObj, themeStateLocal) {
     ; Force an immediate non-client area repaint so the title-bar dark mode and child
     ; control re-theming take effect without waiting for the next user interaction.
     try DllCall("InvalidateRect", "Ptr", guiObj.Hwnd, "Ptr", 0, "Int", true)
+}
+
+OnCheckboxDrawn(wParam, lParam, msg, hwnd) {
+    ; Windows draws the label of a themed checkbox in black, whatever color the control is given. So in the dark
+    ; theme it is drawn once more over that one, in the color of the palette, as soon as Windows has drawn the
+    ; checkbox (NM_CUSTOMDRAW). Everything else about the control stays as it is.
+    static NM_CUSTOMDRAW := -12, CDDS_PREPAINT := 1, CDDS_POSTPAINT := 2, CDRF_NOTIFYPOSTPAINT := 0x10
+    static BP_CHECKBOX := 3, CBS_UNCHECKEDNORMAL := 1, TS_DRAW := 2, WM_GETFONT := 0x31
+    global aboutGui, themeState
+    Critical(-1)        ; no message in between: a checkbox that is drawn while this runs would not come here
+    if (!aboutGui || themeState != "dark" || NumGet(lParam, 16, "Int") != NM_CUSTOMDRAW)
+        return
+    ctrl := GuiCtrlFromHwnd(NumGet(lParam, "Ptr"))
+    if (!ctrl || ctrl.Type != "CheckBox")
+        return
+    stage := NumGet(lParam, 24, "UInt")         ; NMCUSTOMDRAW (x64 layout)
+    if (stage == CDDS_PREPAINT)
+        return CDRF_NOTIFYPOSTPAINT             ; tell me when it is drawn
+    if (stage != CDDS_POSTPAINT || !(theme := DllCall("uxtheme\GetWindowTheme", "Ptr", ctrl.Hwnd, "Ptr")))
+        return
+    hdc := NumGet(lParam, 32, "Ptr"), rect := Buffer(16, 0), box := Buffer(8, 0)
+    if (DllCall("uxtheme\GetThemePartSize", "Ptr", theme, "Ptr", hdc, "Int", BP_CHECKBOX, "Int", CBS_UNCHECKEDNORMAL, "Ptr", 0, "Int", TS_DRAW, "Ptr", box))
+        return
+    color := Integer("0x" GetThemePalette(themeState).checkbox)
+    saved := DllCall("SaveDC", "Ptr", hdc)
+    DllCall("SelectObject", "Ptr", hdc, "Ptr", DllCall("SendMessageW", "Ptr", ctrl.Hwnd, "UInt", WM_GETFONT, "Ptr", 0, "Ptr", 0, "Ptr"))
+    DllCall("GetCharWidth32W", "Ptr", hdc, "UInt", Ord("0"), "UInt", Ord("0"), "Int*", &digit := 0)
+    DllCall("GetClientRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
+    NumPut("Int", NumGet(box, "Int") + digit // 2, rect)        ; Windows leaves half a "0" between the box and the label
+    DllCall("SetBkMode", "Ptr", hdc, "Int", 1)                  ; TRANSPARENT
+    DllCall("SetTextColor", "Ptr", hdc, "UInt", (color & 0xFF) << 16 | color & 0xFF00 | color >> 16)       ; 0xBBGGRR
+    DllCall("DrawTextW", "Ptr", hdc, "Str", ctrl.Text, "Int", -1, "Ptr", rect, "UInt", 0x24)                ; DT_SINGLELINE | DT_VCENTER
+    DllCall("RestoreDC", "Ptr", hdc, "Int", saved)
 }
 
 ;==============================================================================
