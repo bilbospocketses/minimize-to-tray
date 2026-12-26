@@ -622,9 +622,9 @@ Test_HiddenWindowIsNotInFrontAnyMore() {
         return
     ; Everything else on the screen, such as the console this runs in, is away meanwhile.
     away := []
-    for hwnd in OnTheScreen()
-        away.Push(hwnd), WinHide(hwnd)
     try {
+        for hwnd in OnTheScreen()
+            away.Push(hwnd), WinHide(hwnd)
         Eq(OnTheScreen().Length, 0, "test setup: other windows on the screen")
         if (HiddenByTheHotkey(last)) {
             Eq(DllCall("GetForegroundWindow", "Ptr"), next, "in front after the hide, with a second window open")
