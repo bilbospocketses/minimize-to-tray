@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.38] - 2026-12-25
+## [1.0.38] - 2026-12-26
 
 ### Fixed
 - **What you type no longer goes to a window you have just hidden.** The hidden window kept the keyboard, so what you typed reached a program you could not see. Now the next open window comes to the front, or the desktop when no other window is open. Only a program that stops responding at that very moment can still keep the keyboard.
@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **The diagnostic key is `Ctrl+Alt+Win+Z`, no longer `Shift+Esc`.** `Shift+Esc` belongs to other programs again; it opens the task manager of Chrome and Edge, for example. Holding the new keys writes the clipboard once.
-- **The login task names your account by its ID (SID) instead of its bare name**, so it cannot be taken for another account of the same name on a PC in a company network. With *Run as Administrator* on, a task that is there already is renewed at the next start. Without it, it is not rewritten: if *Run on login* did not work for you, turn it off and on again once.
+- **The login task is made for your account's ID (SID) instead of its bare name**, so it cannot be taken for another account of the same name on a PC in a company network. With *Run as Administrator* on, a task that is there already is renewed at the next start. Without it, it is not rewritten: if *Run on login* did not work for you, turn it off and on again once.
 - **The window that takes requests to minimize a named window is hidden now**, as the README always said. `FindWindow` finds it as before; an AutoHotkey script needs `DetectHiddenWindows(true)`.
 - **Docs** say what happens to hidden windows after a crash and after a restart, and no longer promise that `Win+Shift+Z` works in every app.
 
