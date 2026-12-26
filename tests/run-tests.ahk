@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #Warn All, StdOut
-; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse and open windows,
-; so run them on a machine (or VM) nobody is using:
+; Regression tests for minimize-to-tray.ahk. Windows only; they move the mouse, press keys and open
+; windows, so run them on a machine (or VM) nobody is using:
 ;
 ;   AutoHotkey64.exe /ErrorStdOut tests\run-tests.ahk [results-file]
 ;
@@ -13,7 +13,8 @@
 global T_RESULTS := A_Args.Length ? A_Args[1] : A_ScriptDir "\results.txt"
 global T_SANDBOX := A_Temp "\mtt-tests-" ProcessExist()
 global T_VICTIM  := A_ScriptDir "\victim.ahk"
-global T_Checks := 0, T_Problems := [], T_Pids := []
+global T_Checks := 0, T_Problems := [], T_Pids := [], T_KeysDown := [], T_HoldTimer := 0, T_MarkKey := ""
+global VK_SHIFT := 0x10, VK_CONTROL := 0x11, VK_ALT := 0x12, VK_ESCAPE := 0x1B, VK_Z := 0x5A, VK_LWIN := 0x5B, VK_F24 := 0x87
 try FileDelete(T_RESULTS)
 DirCreate(T_SANDBOX)
 EnvSet("LOCALAPPDATA", T_SANDBOX)
@@ -26,22 +27,45 @@ T_RunAll()
 T_RunAll() {
     tests := [
         Test_TitleBarHitTestUsesScreenCoordinates,
+        Test_OnlyTheRealTitleBarOfWindowsTerminalCounts,
+        Test_TitleBarIsFoundWhicheverWindowOwnsIt,
+        Test_MiddleClickOnADocumentWindowIsThePrograms,
+        Test_MiddleClickHidesTheWindowItWasOn,
+        Test_MiddleClickWorksAfterTheAppWasBusy,
+        Test_HoldingTheHotkeyHidesOneWindow,
+        Test_HiddenWindowIsNotInFrontAnyMore,
+        Test_PopupIsNotTheNextWindow,
+        Test_WindowComesBackInFrontOfAFrozenOne,
+        Test_HoldingTheDiagnosticKeysWritesOnce,
+        Test_ShiftEscIsLeftToOtherPrograms,
         Test_HideAndRestoreRoundTrip,
         Test_SecondHideOfSameWindowIsNotCountedTwice,
         Test_ReshownWindowCanBeHiddenAgain,
         Test_ShellAndOwnWindowsAreNeverHidden,
+        Test_WindowForTrayMessagesIsThereAndHidden,
         Test_WindowThatRefusesToHideGetsNoTrayEntry,
         Test_WindowThatCannotBeShownStaysInTray,
+        Test_FrozenProgramDoesNotFreezeTheRestore,
+        Test_FrozenProgramIsNotHidden,
+        Test_StandInForAFrozenWindowMeansThatWindow,
+        Test_ProgramsOwnWindowOfClassGhostIsHidden,
+        Test_QuestionToAFrozenProgramEndsWhileWindowsClose,
+        Test_QuestionForTheTitleBarEndsWhileWindowsClose,
+        Test_FrozenProgramInTheRescueDialogGoesToTheTray,
+        Test_FrozenProgramDoesNotFreezeTheExit,
+        Test_ProgramIsFrozenFromTheFirstMomentOn,
         Test_MenuListsWindowsWithTheSameTitle,
         Test_MenuShowsAmpersandsInTitles,
         Test_RestoreAllSurvivesWindowsClosingMeanwhile,
         Test_ClosedWindowLeavesTheTray,
         Test_RescueDropsWindowsClosedWhileDialogOpen,
         Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile,
+        Test_RescueOffersAWindowWhoseProgramWasRenamed,
         Test_ExitRestoresWindowsWaitingInRescueDialog,
         Test_ExitKeepsRecordOfWindowsItCouldNotShow,
         Test_LeaveHiddenShowsWindowsThatCannotBeRecorded,
         Test_StateFileRoundTripsAwkwardTitles,
+        Test_StateFileRoundTripsVeryLongTitles,
         Test_StateFileOfOlderVersionIsRead,
         Test_FailedStateReadDoesNotDropRecords,
         Test_LockedStateFileIsReadOnceItIsFree,
@@ -49,6 +73,7 @@ T_RunAll() {
         Test_RecordsOfAnotherCopyAreKept,
         Test_RecordsAreSavedAfterTheFolderIsDeleted,
         Test_LoginTaskOfAnotherCopyIsLeftAlone,
+        Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
@@ -56,7 +81,10 @@ T_RunAll() {
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
+        Test_IconThatAppearsLateIsUsed,
+        Test_IconThatAppearsDuringTheWaitIsUsed,
         Test_DiagLogIsCapped,
+        Test_DiagLogIsCappedInAnyFolder,
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
         Test_AboutOpensWithADamagedImage,
@@ -69,6 +97,11 @@ T_RunAll() {
         Test_UpdateNoticeWithoutTheIconFile,
         Test_UpdateResultOnlyActsWhenAsked,
         Test_UpdateHelperThatCannotStartKeepsTheApp,
+        Test_AnswerOfTheUpdateHelperIsTaken,
+        Test_AnswerForAnotherCopyIsLeftAlone,
+        Test_OldAnswerFilesAreDeleted,
+        Test_FailedUpdateCheckIsLogged,
+        Test_UpdateThatCouldNotBeInstalledIsReported,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -118,11 +151,18 @@ T_Setup() {
     HiddenState_Save([])
 }
 T_Teardown() {
-    global T_Pids
+    global T_Pids, T_MarkKey
+    T_StopHolding()
+    if (T_MarkKey != "")
+        try Hotkey(T_MarkKey, "Off")    ; it is not there when making it failed
+    T_MarkKey := ""
+    while (T_KeysDown.Length)
+        T_KeyUp(T_KeysDown[T_KeysDown.Length])
     try CloseRescue()
     for pid in T_Pids {
         try ProcessClose(pid)
-        ProcessWaitClose(pid)
+        if (ProcessWaitClose(pid, 60))
+            T_Problems.Push("test setup: process " pid " still runs a minute after it was killed")
     }
     T_Pids := []
     Sleep(50)
@@ -130,14 +170,18 @@ T_Teardown() {
         ShellNotifyDelete(group.trayUid)
     Groups.Clear()
 }
-Victim(mode, x, y, titles*) {
+Victim(mode, x, y, titles*) => VictimOf(A_AhkPath, mode, x, y, titles)
+VictimOf(program, mode, x, y, titles) {
     ; Start a victim process and return its window handles, in title order.
-    cmd := Format('"{1}" "{2}" {3} {4} {5}', A_AhkPath, T_VICTIM, mode, x, y)
+    cmd := Format('"{1}" "{2}" {3} {4} {5}', program, T_VICTIM, mode, x, y)
     for t in titles
         cmd .= ' "' t '"'
     Run(cmd, , , &pid)
     T_Pids.Push(pid)
+    started := A_TickCount
     Loop {
+        if (A_TickCount - started > 60000)
+            throw Error("test setup: no windows of the victim '" mode "' after a minute")
         hwnds := [], seen := Map()
         for t in titles {
             for h in WinGetList("ahk_pid " pid) {
@@ -156,6 +200,170 @@ Victim(mode, x, y, titles*) {
     }
     Sleep(100)
     return hwnds
+}
+T_Wait(condition, what) {
+    ; Wait for something that comes by itself. Gives up after a minute, so that the run goes on, and
+    ; returns whether it came. A hotkey or a timer that runs on top of the test holds this loop up;
+    ; that time counts for 2.5 s at most, so a slow but right run is not cut short.
+    spent := 0, came := false
+    while (spent < 60000) {
+        turn := A_TickCount
+        if (condition()) {
+            came := true
+            break
+        }
+        Sleep(20)
+        spent += Min(A_TickCount - turn, 2500)
+    }
+    Check(came, what)
+    return came
+}
+T_RunToEnd(cmd, options := "") {
+    Run(cmd, , options, &pid)
+    T_Pids.Push(pid)        ; closed by T_Teardown() if it is still there
+    if (T_Wait(() => !ProcessExist(pid), "test setup: still running after a minute: " cmd))
+        T_Pids.Pop()
+}
+T_InFront(hwnd) {
+    ; Whether the window is in front; asks for it when it is not. Windows' Search panel does not
+    ; make room for it, but closes on Esc. Never while a test holds keys: Esc with those is another key.
+    static asked := 0, since := 0
+    if (!WinActive(hwnd))
+        WinActivate(hwnd)
+    if (WinActive(hwnd)) {
+        asked := 0
+        return true
+    }
+    if (asked != hwnd) {
+        asked := hwnd, since := A_TickCount
+    } else if (A_TickCount - since > 1000 && !T_KeysDown.Length) {
+        T_KeyDown(VK_ESCAPE), T_KeyUp(VK_ESCAPE)
+        since := A_TickCount
+    }
+    return false
+}
+T_CouldBeNext(hwnd) {
+    ; Whether the app could take this one for the next window after a hide: it passes over what is not
+    ; on the screen or minimized, and popups, tool windows and windows that do not want the front.
+    ; 0x08000080 is WS_EX_NOACTIVATE and WS_EX_TOOLWINDOW.
+    cloaked := 0, cls := "", style := 0x80
+    DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
+    try cls := WinGetClass(hwnd), style := WinGetExStyle(hwnd)
+    return !cloaked && !(style & 0x08000080)
+        && cls != "Xaml_WindowedPopupClass" && !DllCall("IsIconic", "Ptr", hwnd) && HideRequestRefusal(hwnd) == ""
+}
+T_PointAt(x, y, hwnd, onChild := false) {
+    ; Put the cursor there, and make sure that it is over that window and over a child of it or not.
+    ; Returns the child.
+    WinActivate(hwnd)
+    DllCall("SetCursorPos", "Int", x, "Int", y)
+    Sleep(50)
+    MouseGetPos(, , &under, &child, 3)
+    Eq(under, hwnd, "test setup: window under the cursor")
+    Eq(child ? 1 : 0, onChild ? 1 : 0, "test setup: a child window under the cursor")
+    return child
+}
+T_PointAtTitle(hwnd) {
+    WinGetPos(&x, &y, &w, , hwnd)
+    T_PointAt(x + w // 2, y + 12, hwnd)
+}
+; The app's hotkeys run in this process, on top of the test, which goes on only when they have
+; returned. While one of them waits for its key to come up, a timer or another hotkey still runs,
+; so in those tests one of these presses the keys, looks at the result and lets go of the keys.
+T_KeyDown(vk) {
+    T_KeysDown.Push(vk)
+    T_SendKey(vk, 0)
+}
+T_KeyUp(vk) {
+    i := T_KeysDown.Length
+    while (i >= 1) {
+        if (T_KeysDown[i] == vk)
+            T_KeysDown.RemoveAt(i)
+        i--
+    }
+    T_SendKey(vk, 2)    ; KEYEVENTF_KEYUP
+}
+T_SendKey(vk, flags) {
+    scan := DllCall("MapVirtualKeyW", "UInt", vk, "UInt", 0, "UInt")
+    DllCall("keybd_event", "UChar", vk, "UChar", scan, "UInt", flags | (vk = VK_LWIN ? 1 : 0), "Ptr", 0)    ; 1 = KEYEVENTF_EXTENDEDKEY
+}
+T_AfterTheKeys(modifiers, action) {
+    ; Call action once the app has seen every key sent so far. Hotkeys arrive in the order of the
+    ; key presses, so one more of them, which only this uses, comes after all the others.
+    ; modifiers: those that are down now.
+    global T_MarkKey := modifiers "F24"
+    Hotkey(T_MarkKey, Arrived, "On")
+    T_KeyDown(VK_F24)
+    T_KeyUp(VK_F24)
+
+    Arrived(name) {
+        Hotkey(name, "Off")
+        T_MarkKey := ""
+        action()
+    }
+}
+T_KeysAreSeen(hwnd) {
+    ; What every test with keys rests on, shown without the app: the window comes to the front,
+    ; KeyWait, which the app uses, sees a sent key go down and up, and a sent key arrives as a
+    ; hotkey. When this is false the test has failed already, and says nothing about the app.
+    if (!T_Wait(() => T_InFront(hwnd), "test setup: the test's window does not come to the front, so its keys would go elsewhere"))
+        return false
+    T_KeyDown(VK_Z)
+    down := T_Wait(() => !KeyWait("z", "T0.01"), "test setup: KeyWait does not see that a sent key is down")
+    T_KeyUp(VK_Z)
+    up := T_Wait(() => KeyWait("z", "T0.01"), "test setup: KeyWait does not see that a sent key came up")
+    arrived := false
+    T_AfterTheKeys("", () => arrived := true)
+    return T_Wait(() => arrived, "test setup: a sent key does not arrive as a hotkey") && down && up
+}
+T_HoldZ(modifiers, next, atEnd) {
+    ; Hold Z down, with the modifiers that are down already: a timer sends it every 40 ms without
+    ; letting go, while next() says "press". On "wait" it does not, on "done" it is over. Then
+    ; atEnd() looks at the result, with Z still down, and Z comes up.
+    ;
+    ; The test itself cannot end this: it stands still while the app's hotkey waits for Z to come
+    ; up. So the timer has the limits: 30 s for the presses and 15 s for the key that marks their
+    ; end. Both are over before T_Wait() gives up, which happens only when no timer runs at all.
+    global T_HoldTimer := Tick
+    started := A_TickCount, marked := 0, over := false, lost := false
+    SetTimer(Tick, 40)
+    T_Wait(() => over, "test setup: the timer that holds the key does not run")
+    Check(!lost, "test setup: the key that marks the end of the presses did not arrive")
+    return over && !lost
+
+    Tick() {
+        if (marked) {
+            if (A_TickCount - marked > 15000) {
+                lost := true
+                LetGo()
+            }
+            return
+        }
+        what := (A_TickCount - started > 30000) ? "done" : next()
+        if (what = "press") {
+            T_KeyDown(VK_Z)
+        } else if (what = "done") {
+            marked := A_TickCount
+            T_AfterTheKeys(modifiers, LetGo)
+        }
+    }
+    LetGo() {
+        if (over)
+            return
+        T_StopHolding()
+        try {
+            atEnd()
+        } finally {
+            T_KeyUp(VK_Z)
+            over := true
+        }
+    }
+}
+T_StopHolding() {
+    global T_HoldTimer
+    if (T_HoldTimer)
+        SetTimer(T_HoldTimer, 0)
+    T_HoldTimer := 0
 }
 Only() {
     ; The single tracked group (every victim runs under the same process name).
@@ -186,20 +394,387 @@ SavedHwnds() {
 Test_TitleBarHitTestUsesScreenCoordinates() {
     other  := Victim("plain", 40, 420, "mtt active elsewhere")[1]
     target := Victim("plain", 420, 160, "mtt hit target")[1]
-    WinActivate(other)
-    WinWaitActive(other)
+    T_Wait(() => T_InFront(other), "test setup: the other window does not come to the front")
     WinGetPos(&x, &y, &w, &h, target)
     DllCall("SetCursorPos", "Int", x + w // 2, "Int", y + 12)
     Sleep(50)
     MouseGetPos(, , &under)
     Eq(under, target, "test setup: window under the cursor")
     Check(MouseOverTitleBar(), "cursor on the title bar of an inactive window is not recognized")
-    WinActivate(target)
-    WinWaitActive(target)
+    T_Wait(() => T_InFront(target), "test setup: the window does not come to the front")
     Check(MouseOverTitleBar(), "cursor on the title bar of the active window is not recognized")
     DllCall("SetCursorPos", "Int", x + w // 2, "Int", y + h // 2)
     Sleep(50)
     Check(!MouseOverTitleBar(), "cursor in the middle of the window counts as title bar")
+}
+Test_OnlyTheRealTitleBarOfWindowsTerminalCounts() {
+    ; Its top window calls every spot a title bar.
+    w := Victim("island", 420, 160, "mtt terminal")[1]
+    WinGetClientPos(&x, &y, &width, &height, w)
+    T_PointAt(x + width // 4, y + height // 2, w)
+    Check(!MouseOverTitleBar(), "a spot inside the window, where only the top window says so, counts as title bar")
+    T_PointAt(x + width * 3 // 4, y + height // 2, w, true)
+    Check(MouseOverTitleBar(), "the empty part of the tab bar, a child window, is not recognized")
+    T_PointAtTitle(w)
+    Check(MouseOverTitleBar(), "a title bar outside the client area is not recognized")
+}
+Test_TitleBarIsFoundWhicheverWindowOwnsIt() {
+    ; says: what the windows answer, from the one under the cursor up to the top one (2 = title bar,
+    ; 4294967295 = the "transparent" of a 32-bit program). If Windows names another window there,
+    ; the row fails with "test setup" and says nothing about the app.
+    ; frame32 alone also passes when that "transparent" is not understood, because the top window
+    ; says yes; nested does not, because there the top window says no.
+    for kind, row in Map("frame", { says: "1 2", what: "a child that says no over a top window that says yes (Settings)" }
+                       , "frame32", { says: "4294967295 2", what: "a child of a 32-bit program that says transparent over a top window that says yes" }
+                       , "scaffold", { says: "2 1", what: "a child that says yes over a top window that says no (File Explorer)" }
+                       , "nested", { says: "4294967295 2 1", what: "a transparent child of a 32-bit program over a child that says yes" }) {
+        w := Victim(kind, 60 + A_Index * 60, 60 + A_Index * 60, "mtt " kind)[1]
+        WinGetClientPos(&x, &y, &width, &height, w)
+        child := T_PointAt(x + width * 3 // 4, y + height // 2, w, true)
+        Eq(T_HitAnswers(child, w), row.says, "test setup: answers of the windows under the cursor, " kind)
+        Check(MouseOverTitleBar(), "not recognized: " row.what)
+    }
+}
+T_HitAnswers(hwnd, top) {
+    said := ""
+    while (hwnd) {
+        said .= (said = "" ? "" : " ") . (SendMessage(WM_NCHITTEST, 0, 0, , hwnd) & 0xFFFFFFFF)
+        if (hwnd == top)
+            break
+        hwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 1, "Ptr")   ; GA_PARENT
+    }
+    return said
+}
+Test_MiddleClickOnADocumentWindowIsThePrograms() {
+    ; Some programs keep several documents in one window, each in a window of its own with a title
+    ; bar (MDI). Hiding the whole program for a click there would be wrong.
+    plain := Victim("plain", 40, 420, "mtt clicked first")[1]
+    w := Victim("document", 420, 160, "mtt documents")[1]
+    clickOnce := '"' A_AhkPath '" "' T_VICTIM '" click 1 0'
+    T_PointAtTitle(plain)
+    T_RunToEnd(clickOnce)
+    if (!T_Wait(() => !Visible(plain), "test setup: a middle-click on a title bar does nothing, so one that reaches the program proves nothing"))
+        return
+    WinGetClientPos(&x, &y, &width, &height, w)
+    child := T_PointAt(x + width * 3 // 4, y + height // 2, w, true)
+    Eq(T_HitAnswers(child, w), "2 1", "test setup: answers of the windows under the cursor")
+    Eq(DllCall("GetWindowLongW", "Ptr", child, "Int", -16, "UInt") & 0xC00000, 0xC00000, "test setup: title bar in the style of the document window")
+    Check(!MouseOverTitleBar(), "the title bar of a document window counts as the program's")
+    T_RunToEnd(clickOnce)
+    T_Wait(() => !Visible(w) || Clicks("up"), "the middle-click neither reached the program nor hid it")
+    Eq(Visible(w), 1, "the program's window is visible")
+    Eq(Clicks("down") " " Clicks("up"), "1 1", "middle button down and up that reached the program")
+    Eq(HwndToGroup(w), "", "tray entry of the program")
+
+    Clicks(what) => DllCall("GetPropW", "Ptr", w, "Str", "mtt-test-" what, "Ptr")
+}
+Test_MiddleClickHidesTheWindowItWasOn() {
+    ; The mouse can have moved on by the time the click is handled.
+    clicked := Victim("plain", 420, 160, "mtt clicked")[1]
+    other   := Victim("plain", 40, 420, "mtt moved to")[1]
+    T_PointAtTitle(clicked)
+    Check(MouseOverTitleBar(), "test setup: the title bar is not recognized")
+    T_PointAtTitle(other)
+    MinimizeUnderCursor()
+    Eq(Visible(clicked), 0, "the clicked window is visible")
+    Eq(Visible(other), 1, "the window the mouse moved to is visible")
+
+    ; A title bar of a window that lies inside another one without being marked as its child: the
+    ; outer one is hidden. At 0,0 the inner one is in sight whether Windows places it by the
+    ; screen or by the outer window.
+    outer := Victim("inside", 0, 0, "mtt outer")[1]
+    inner := DllCall("FindWindowExW", "Ptr", outer, "Ptr", 0, "Ptr", 0, "Ptr", 0, "Ptr")
+    WinActivate(outer)
+    WinGetPos(&x, &y, &width, &height, inner)
+    DllCall("SetCursorPos", "Int", x + width // 2, "Int", y + height // 2)
+    Sleep(50)
+    MouseGetPos(, , &under)
+    Eq(under, inner, "test setup: the inner window is under the cursor and counts as a top window")
+    Check(MouseOverTitleBar(), "the title bar of the inner window is not recognized")
+    MinimizeUnderCursor()
+    Eq(Visible(outer), 0, "the outer window is visible")
+}
+Test_MiddleClickWorksAfterTheAppWasBusy() {
+    ; Windows drops a mouse hook that answers too late (300 ms) more than ten times. Nobody answers
+    ; while this thread is blocked, as in a slow file or shell call: it is, until the other process
+    ; has clicked 12 times and is gone. AutoHotkey then answers by itself after #HotIfTimeout.
+    ;
+    ; A red row here is the app's when the clicks took about 300 ms each: Windows gave up on every
+    ; one. When some took much longer, or the waits of 200 ms did, the computer stood still for a
+    ; time and the answers came too late for that reason; the message then begins with "test setup".
+    first := Victim("plain", 420, 420, "mtt clicked while idle")[1]
+    busy  := Victim("plain", 420, 160, "mtt clicked while busy")[1]
+    after := Victim("plain", 40, 420, "mtt clicked after that")[1]
+    clicks := '"' A_AhkPath '" "' T_VICTIM '" click '
+    report := T_SANDBOX "\clicks.txt"
+    limit := RegRead("HKEY_CURRENT_USER\Control Panel\Desktop", "LowLevelHooksTimeout", 300)
+    Check(limit >= 300, "test setup: Windows is set to wait only " limit " ms for the answer to a click")
+    T_PointAtTitle(first)
+    T_RunToEnd(clicks "1 0")
+    if (!T_Wait(() => !Visible(first), "test setup: a middle-click does nothing before the app is busy either"))
+        return
+
+    T_PointAtTitle(busy)
+    go := DllCall("CreateEventW", "Ptr", 0, "Int", 1, "Int", 0, "Str", "mtt-test-click", "Ptr")
+    Run(clicks '12 1 "' report '"', , , &pid)
+    T_Pids.Push(pid)
+    clicker := DllCall("OpenProcess", "UInt", 0x00100000, "Int", 0, "UInt", pid, "Ptr")    ; SYNCHRONIZE
+    try {
+        Check(clicker, "test setup: no handle of the clicking process, so this thread would not wait for it")
+        if (!clicker || !T_Wait(() => FileExist(report), "test setup: the clicking process does not get ready"))
+            return
+        DllCall("SetEvent", "Ptr", go)
+        ended := DllCall("WaitForSingleObject", "Ptr", clicker, "UInt", 60000, "UInt")
+        Eq(ended, 0, "test setup: this thread was blocked until the clicking process had ended (0 = yes)")
+        lines := StrSplit(Trim(FileRead(report), "`n"), "`n")
+        if (ended || lines.Length != 3) {
+            Eq(lines.Length, 3, "test setup: lines in the report of the clicking process")
+            return
+        }
+        T_Pids.Pop()
+        ; Nobody answered the first click, so it was held up: 200 ms by AutoHotkey, or 300 by Windows.
+        held := Integer(StrSplit(lines[2], " ")[1])
+        Check(held >= 150, "test setup: the first click took only " held " ms, so the app was not busy for it and this row proves nothing")
+        stalls := 0
+        for ms in StrSplit(lines[1] " " lines[3], " ")
+            stalls += (ms >= 300) ? 1 : 0
+        T_PointAtTitle(after)
+        T_RunToEnd(clicks "1 0")
+        T_Wait(() => !Visible(after), (stalls ? "test setup: this computer stands still at times, so the answers can come too late: " : "")
+            . "a middle-click on a title bar does nothing after the app was busy. The 12 clicks took " lines[2]
+            . " ms, waits of 200 ms before and after them " lines[1] " and " lines[3] " ms")
+    } finally {
+        DllCall("CloseHandle", "Ptr", go)
+        if (clicker)
+            DllCall("CloseHandle", "Ptr", clicker)
+        Suspend(true), Suspend(false)       ; sets the hook again if it is gone
+    }
+}
+Test_HoldingTheHotkeyHidesOneWindow() {
+    ; After T_KeysAreSeen() a red row is the app's, unless its message begins with "test setup".
+    w := Victim("plain", 100, 100, "mtt held 1", "mtt held 2", "mtt held 3", "mtt held 4")
+    if (!T_KeysAreSeen(w[1]))
+        return
+    presses := 0, whileHeld := 0, handled := false
+    T_KeyDown(VK_LWIN), T_KeyDown(VK_SHIFT)
+    if (!T_HoldZ("#+", MorePresses, () => whileHeld := Hidden()))
+        return
+    Check(presses >= 10 || whileHeld != 1, "test setup: only " presses " of 10 presses in 30 seconds")
+    Eq(whileHeld, 1, "windows hidden by one press, held down")
+
+    if (!T_Wait(OursInFront, "test setup: no window of the test comes to the front"))
+        return
+    T_KeyDown(VK_Z), T_KeyUp(VK_Z)
+    T_AfterTheKeys("#+", () => handled := true)
+    T_Wait(() => handled, "test setup: the key after the second press did not arrive")
+    Eq(Hidden(), 2, "windows hidden after a second press")
+
+    MorePresses() {
+        if (Hidden() > 1 || presses >= 10)
+            return "done"
+        if (!OursInFront() || (presses && Hidden() != 1))       ; the first press has not hidden its window yet
+            return "wait"
+        presses++
+        return "press"
+    }
+    Hidden() {
+        n := 0
+        for hwnd in w
+            n += Visible(hwnd) ? 0 : 1
+        return n
+    }
+    OursInFront() {
+        ; Only the test's own windows may be hidden. Brings one to the front when none is there.
+        for hwnd in w {
+            if (Visible(hwnd) && WinActive(hwnd))
+                return true
+        }
+        for hwnd in w {
+            if (Visible(hwnd))
+                return T_InFront(hwnd)
+        }
+        return false
+    }
+}
+Test_HiddenWindowIsNotInFrontAnyMore() {
+    ; Windows leaves a hidden window in front, and the keyboard with it. The next window has to get
+    ; both, and when there is none, no hidden window may keep them.
+    w := Victim("plain", 100, 100, "mtt last window", "mtt next window")
+    last := w[1], next := w[2]
+    if (!T_KeysAreSeen(next))
+        return
+    ; Everything else on the screen, such as the console this runs in, is away meanwhile.
+    away := []
+    for hwnd in OnTheScreen()
+        away.Push(hwnd), WinHide(hwnd)
+    try {
+        Eq(OnTheScreen().Length, 0, "test setup: other windows on the screen")
+        if (HiddenByTheHotkey(last)) {
+            Eq(DllCall("GetForegroundWindow", "Ptr"), next, "in front after the hide, with a second window open")
+            if (HiddenByTheHotkey(next)) {
+                front := DllCall("GetForegroundWindow", "Ptr")
+                Check(front != next && front != last, "a hidden window is still in front after the last hide")
+            }
+        }
+    } finally {
+        for hwnd in away
+            WinShow(hwnd)
+    }
+
+    HiddenByTheHotkey(hwnd) {
+        handled := false
+        if (!T_Wait(() => T_InFront(hwnd), "test setup: the window does not come to the front"))
+            return false
+        T_KeyDown(VK_LWIN), T_KeyDown(VK_SHIFT)
+        T_KeyDown(VK_Z), T_KeyUp(VK_Z)
+        T_AfterTheKeys("#+", () => handled := true)
+        T_Wait(() => handled, "test setup: the key after the press did not arrive")
+        T_KeyUp(VK_SHIFT), T_KeyUp(VK_LWIN)
+        Eq(Visible(hwnd), 0, "test setup: visible after the hotkey")
+        return handled && !Visible(hwnd)
+    }
+    OnTheScreen() {
+        ; What the app passes over may stay: a popup of Explorer's can come at any moment.
+        list := []
+        for hwnd in WinGetList() {
+            if (hwnd != last && hwnd != next && T_CouldBeNext(hwnd))
+                list.Push(hwnd)
+        }
+        return list
+    }
+}
+Test_PopupIsNotTheNextWindow() {
+    ; A menu or a tooltip can have a window of its own: visible, above all others, and nobody can work
+    ; in it. The same goes for a window that says itself that it does not want the front.
+    w := Victim("plain", 100, 100, "mtt hidden with a popup open", "mtt behind a popup")
+    last := w[1], next := w[2]
+    popup := Victim("popup", 500, 100, "mtt popup")[1], shy := Victim("plain", 500, 350, "mtt wants no front")[1]
+    WinSetExStyle("+0x08000000", shy)           ; WS_EX_NOACTIVATE
+    ; 0x80 is WS_EX_TOOLWINDOW. Each of the two must have only what it is here for.
+    Eq(WinGetClass(popup) " " (WinGetExStyle(popup) & 0x08000080), "Xaml_WindowedPopupClass 0", "test setup: class and style of the popup")
+    Eq(WinGetExStyle(shy) & 0x08000080, 0x08000000, "test setup: style of the window that wants no front")
+    WinHide(popup), WinHide(shy)
+    for one in [popup, shy] {
+        above := one        ; Ready() would not see the loop's own variable: a nested function never does
+        how := above = popup ? "with a popup above the next window" : "with a window above the next one that wants no front"
+        WinShow(above), WinSetAlwaysOnTop(true, above)
+        if (T_Wait(Ready, "test setup: the windows are not in the order wanted, " how)) {
+            HideAndStash(last)
+            Eq(Visible(last), 0, "test setup: hidden")
+            since := A_TickCount
+            while (DllCall("GetForegroundWindow", "Ptr") != next && A_TickCount - since < 1000)
+                Sleep(20)
+            Eq(DllCall("GetForegroundWindow", "Ptr"), next, "in front after the hide, " how)
+            Eq(Visible(above), 1, "test setup: still visible, " how)
+            ClickTray(WM_LBUTTONUP)
+        }
+        WinHide(above)
+    }
+
+    Ready() {
+        ; In front the one to be hidden, right behind it the next one, and the popup above that. A popup
+        ; of Explorer's own may be open, too.
+        if (!T_InFront(next) || !T_InFront(last))
+            return false
+        seen := false
+        for hwnd in WinGetList() {
+            if (hwnd = next)
+                return seen && WinActive(last)
+            if (hwnd = above)
+                seen := true
+            else if (hwnd != last && T_CouldBeNext(hwnd))
+                return false
+        }
+        return false
+    }
+}
+Test_WindowComesBackInFrontOfAFrozenOne() {
+    ; WinActivate alone does not get the front away from a program that froze a moment ago.
+    w := Victim("plain", 100, 100, "mtt comes back")[1]
+    inFront := Victim("hang", 500, 100, "mtt freezes in front")[1]
+    T_Responds(inFront)
+    if (!T_Wait(MayTakeTheFront, "test setup: Windows does not let this process bring a window to the front")
+      || !T_Wait(() => T_InFront(inFront), "test setup: the window that will freeze does not come to the front"))
+        return
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: hidden")
+    T_Freeze(inFront)
+    ready := JustFrozen() && DllCall("GetForegroundWindow", "Ptr") == inFront
+    Check(ready, "test setup: the frozen window is not in front, or Windows counts it as frozen already")
+    if (!ready)
+        return
+    ClickTray(WM_LBUTTONUP)
+    clicked := A_TickCount
+    while (DllCall("GetForegroundWindow", "Ptr") != w && A_TickCount - clicked < 1000)
+        Sleep(20)
+    result := DllCall("GetForegroundWindow", "Ptr")
+    Check(JustFrozen(), "test setup: the program was awake again, or Windows counted it as frozen, before the result was there")
+    Eq(Visible(w), 1, "visible after a click on its tray icon")
+    Eq(result, w, "in front after a click on its tray icon")
+
+    MayTakeTheFront() {
+        ; Shown without the app, in the same order as below, but with a healthy program in front.
+        if (!T_InFront(inFront))
+            return false
+        DllCall("SetForegroundWindow", "Ptr", w)
+        Sleep(20)
+        return DllCall("GetForegroundWindow", "Ptr") == w
+    }
+    JustFrozen() {
+        return T_FrozenState(inFront) == 1 && !DllCall("IsHungAppWindow", "Ptr", inFront)
+    }
+}
+Test_HoldingTheDiagnosticKeysWritesOnce() {
+    ; After T_KeysAreSeen() a red row is the app's, unless its message begins with "test setup".
+    w := Victim("plain", 100, 100, "mtt diagnosed")[1]
+    if (!T_KeysAreSeen(w))
+        return
+    saved := ClipboardAll()
+    presses := 0, waitUntil := 0, written := "", afterwards := ""
+    try {
+        A_Clipboard := "before"
+        T_KeyDown(VK_CONTROL), T_KeyDown(VK_ALT), T_KeyDown(VK_LWIN)
+        if (!T_HoldZ("^!#", MorePresses, () => afterwards := A_Clipboard))
+            return
+    } finally {
+        A_Clipboard := saved
+    }
+    Check(presses > 10, "test setup: only " presses " of 11 presses in 30 seconds")
+    Eq(SubStr(written, 1, 27), "minimize-to-tray diagnostic", "start of the text on the clipboard")
+    Eq(afterwards, "marker", "clipboard while the keys are still held")
+
+    MorePresses() {
+        if (presses = 1 && written = "") {
+            text := A_Clipboard
+            if (text = "before" && A_TickCount < waitUntil)     ; not written yet; after 20 s it never is
+                return "wait"
+            written := text
+            A_Clipboard := "marker"
+        }
+        if (presses > 10)
+            return "done"
+        if (!presses)
+            waitUntil := A_TickCount + 20000
+        presses++
+        return "press"
+    }
+}
+Test_ShiftEscIsLeftToOtherPrograms() {
+    ; It opens the task manager of Chrome and Edge.
+    w := Victim("plain", 100, 100, "mtt gets the key")[1]
+    if (!T_KeysAreSeen(w))
+        return
+    saved := ClipboardAll()
+    handled := false
+    try {
+        A_Clipboard := "marker"
+        T_KeyDown(VK_SHIFT), T_KeyDown(VK_ESCAPE), T_KeyUp(VK_ESCAPE)
+        T_AfterTheKeys("+", () => handled := true)
+        T_Wait(() => handled, "test setup: the key after Shift+Esc did not arrive")
+        Eq(A_Clipboard, "marker", "clipboard after Shift+Esc")
+    } finally {
+        A_Clipboard := saved
+    }
 }
 Test_HideAndRestoreRoundTrip() {
     w := Victim("plain", 100, 100, "mtt one", "mtt two")
@@ -231,6 +806,15 @@ Test_ReshownWindowCanBeHiddenAgain() {
     Eq(Visible(w[1]), 0, "visible after the second hide")
     Eq(Tracked(), 1, "tracked windows")
 }
+Test_WindowForTrayMessagesIsThereAndHidden() {
+    ; Visible, it would get the front when the last other window goes. Without a reference it would be gone.
+    there := DllCall("IsWindow", "Ptr", scriptGuiHwnd) ? 1 : 0
+    Eq(there, 1, "the window is there")
+    if (!there)
+        return
+    Eq(WinGetClass(scriptGuiHwnd) " " WinGetTitle(scriptGuiHwnd), "AutoHotkeyGUI minimize-to-tray-stub", "class and title, by which other programs find it")
+    Eq(Visible(scriptGuiHwnd), 0, "visible")
+}
 Test_ShellAndOwnWindowsAreNeverHidden() {
     shellWin := Victim("shell", 100, 100, "mtt fake desktop")[1]
     Eq(WinGetClass(shellWin), "WorkerW", "test setup: class")
@@ -254,13 +838,270 @@ Test_WindowThatCannotBeShownStaysInTray() {
     w := Victim("noshow", 100, 100, "mtt unshowable")
     HideAndStash(w[1])
     Eq(Visible(w[1]), 0, "test setup: hidden")
-    ClickTray(WM_LBUTTONUP)
+    said := T_RescueLog(() => ClickTray(WM_LBUTTONUP))
+    Check(InStr(said, "Windows refused to show a window of "), "log: " said)
     Eq(Tracked(), 1, "tracked windows after a failed click restore")
     RestoreAll(OnlyName())
     Eq(Tracked(), 1, "tracked windows after a failed Restore All")
     RestoreSpecific(OnlyName(), w[1])
     Eq(Tracked(), 1, "tracked windows after a failed menu restore")
     Eq(SavedHwnds().Count, 1, "windows in the state file")
+}
+T_Responds(hwnd) {
+    ; A healthy program can be slow on a busy computer, and the app calls it frozen after 2 s.
+    T_Wait(() => Answers(), "test setup: the program does not answer within a second")
+
+    Answers() {
+        try
+            SendMessage(0, 0, 0, , hwnd, , , , 1000)    ; WM_NULL
+        catch
+            return false
+        return true
+    }
+}
+T_Freeze(hwnd) {
+    DllCall("PostMessageW", "Ptr", hwnd, "UInt", 0x8001, "Ptr", 0, "Ptr", 0)
+    T_Wait(() => T_FrozenState(hwnd) == 1, "test setup: the program did not freeze")
+}
+T_FrozenState(hwnd) => DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-frozen", "Ptr")    ; 1 = frozen, 2 = no longer
+T_StillFrozen(hwnd, noticed) {
+    ; The app must be through while the program is still frozen, which it is for a minute; the app
+    ; needs a few seconds. noticed: there is a sign that the app did not wait for the program. Then
+    ; only a computer that stood still can have used up the minute.
+    Check(T_FrozenState(hwnd) == 1, noticed ? "test setup: the app did not wait for the program, but this computer stood still for most of a minute"
+        : "the app was held up until the program responded again")
+}
+T_Wake(hwnd) {
+    wakeEvent := DllCall("OpenEventW", "UInt", 2, "Int", 0, "Str", "mtt-test-wake-" WinGetPID(hwnd), "Ptr")   ; EVENT_MODIFY_STATE
+    DllCall("SetEvent", "Ptr", wakeEvent)
+    DllCall("CloseHandle", "Ptr", wakeEvent)
+}
+T_RescueLog(action) {
+    ; What action writes to rescue.log. The text of a notification about a frozen program goes there too.
+    global RESCUE_LOG_FILE
+    return T_WrittenTo(&RESCUE_LOG_FILE, action)
+}
+T_DiagLog(action) {
+    global DIAG_LOG_FILE
+    return T_WrittenTo(&DIAG_LOG_FILE, action)
+}
+T_WrittenTo(&logVar, action) {
+    logFile := logVar, written := T_SANDBOX "\one-action.log"
+    try FileDelete(written)
+    logVar := written
+    try
+        action()
+    finally
+        logVar := logFile
+    return FileExist(written) ? FileRead(written, "UTF-8") : ""
+}
+Test_FrozenProgramDoesNotFreezeTheRestore() {
+    w := Victim("hang", 100, 100, "mtt frozen in the tray")[1]
+    T_Responds(w)
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: hidden")
+    T_Freeze(w)
+    said := T_RescueLog(RestoreInEveryWay)
+    T_StillFrozen(w, InStr(said, "is not responding"))
+    Eq(Visible(w), 0, "visible while the program is frozen")
+    Eq(Tracked(), 1, "tracked windows")
+    Check(SavedHwnds().Has(w), "the window lost its record")
+    StrReplace(said, " is not responding. Its window will come back when the app responds again.", , , &notices)
+    Eq(notices, 3, "notices about a frozen program")
+    Check(!InStr(said, "refused"), "log: " said)
+
+    T_Wake(w)
+    T_Wait(() => Visible(w), "the window did not come back by itself")
+    T_Responds(w)
+    ClickTray(WM_LBUTTONUP)
+    Eq(Groups.Count, 0, "tray groups after one more click")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+
+    RestoreInEveryWay() {
+        ClickTray(WM_LBUTTONUP)
+        RestoreAll(OnlyName())
+        RestoreSpecific(OnlyName(), w)
+    }
+}
+Test_FrozenProgramIsNotHidden() {
+    w := Victim("hang", 100, 100, "mtt frozen on screen")[1]
+    T_Freeze(w)
+    said := T_RescueLog(() => HideAndStash(w))
+    T_StillFrozen(w, InStr(said, "is not responding"))
+    Eq(Visible(w), 1, "visible")
+    Eq(Groups.Count, 0, "tray groups")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+    Check(InStr(said, " is not responding, so its window cannot be hidden now."), "log: " said)
+}
+T_FreezeUntilCovered(hwnd) {
+    ; Freeze the program and wait until Windows has put its own window over the one in front. Returns
+    ; that one, or 0. Windows does that when a program asks whether the window is hung, or when
+    ; somebody clicks on it, and not by itself.
+    standIn := 0
+    if (!T_Wait(() => T_InFront(hwnd), "test setup: the window does not come to the front"))
+        return 0
+    T_Freeze(hwnd)
+    T_Wait(() => Covered() || T_FrozenState(hwnd) != 1, "test setup: Windows shows no window of its own for the frozen one within a minute")
+    Check(standIn && T_FrozenState(hwnd) == 1, "test setup: the program was awake again before Windows showed a window of its own for it")
+    return standIn
+
+    Covered() {
+        DllCall("IsHungAppWindow", "Ptr", hwnd)
+        front := DllCall("GetForegroundWindow", "Ptr"), cls := ""
+        try cls := WinGetClass(front)
+        if (cls !== "Ghost" || DllCall("HungWindowFromGhostWindow", "Ptr", front, "Ptr") != hwnd)
+            return false
+        standIn := front
+        return true
+    }
+}
+Test_StandInForAFrozenWindowMeansThatWindow() {
+    ; After 5 seconds Windows covers a frozen window with one of its own, which then has the focus.
+    global FROZEN_WINDOW_LOOKUP
+    w := Victim("hang", 100, 100, "mtt frozen and covered")[1]
+    T_Responds(w)
+    program := WinGetProcessName(w)
+    if (!(standIn := T_FreezeUntilCovered(w)))
+        return
+    said := T_RescueLog(MinimizeFocused)
+    Says(program " is not responding", "Win+Shift+Z")
+    said := T_RescueLog(ByRequest)
+    Says(program " is not responding", "a request with the handle of Windows' window")
+    lookup := FROZEN_WINDOW_LOOKUP
+    FROZEN_WINDOW_LOOKUP := "user32\mtt-no-such-function"
+    try
+        said := T_RescueLog(() => HideAndStash(standIn))
+    finally
+        FROZEN_WINDOW_LOOKUP := lookup
+    Says("That program is not responding", "when Windows does not say which window is frozen")
+    T_StillFrozen(w, InStr(said, "is not responding"))
+    Eq(Visible(w) " " Visible(standIn), "1 1", "the frozen window and Windows' own are visible")
+    Eq(Groups.Count, 0, "tray groups")
+    Eq(SavedHwnds().Count, 0, "windows in the state file")
+
+    ByRequest() {
+        Eq(OnHideHwndRequest(standIn, 0, 0, 0), 1, "the request is accepted")
+        T_Wait(() => FileExist(RESCUE_LOG_FILE), "no notice after the request")
+    }
+    Says(start, how) {
+        StrReplace(said, " " start ", so its window cannot be hidden now.", , , &notices)
+        Check(notices == 1 && !InStr(said, "refused"), how ": expected one notice '" start " ...', log: " said)
+    }
+}
+Test_ProgramsOwnWindowOfClassGhostIsHidden() {
+    w := Victim("ghost", 100, 100, "mtt ghost story")[1]
+    Eq(WinGetClass(w), "Ghost", "test setup: class")
+    Check(!IsStandIn(w), "it counts as a window that Windows shows for a frozen one")
+    T_PointAtTitle(w)
+    Check(MouseOverTitleBar(), "its title bar is not recognized")
+    Eq(T_RescueLog(() => HideAndStash(w)), "", "notices")
+    Eq(Visible(w), 0, "visible after hide")
+    Eq(Tracked(), 1, "tracked windows")
+    ClickTray(WM_LBUTTONUP)
+    Eq(Visible(w), 1, "visible after a click on its tray icon")
+}
+T_CloseWindows(hwnd, every, times) {
+    ; Another program closes a window every so often from now on. Windows tells the app about each. Returns
+    ; whether it has begun.
+    Run('"' A_AhkPath '" "' T_VICTIM '" closing ' every " " times " " hwnd, , , &pid)
+    T_Pids.Push(pid)
+    return T_Wait(() => T_Closed(hwnd) >= 1, "test setup: the other program closes no windows")
+}
+T_Closed(hwnd) => DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-closed", "Ptr")
+Test_QuestionToAFrozenProgramEndsWhileWindowsClose() {
+    ; A question that starts its 2 s again after every closed window ends only when no more are
+    ; closed. So the answer must be there before the other program is through with its 20.
+    times := 20
+    w := Victim("hang", 100, 100, "mtt frozen and asked")[1]
+    T_Responds(w)
+    Check(hWinEventHook, "test setup: the app does not listen for closed windows")
+    if (!T_CloseWindows(w, 700, times))
+        return
+    T_Freeze(w)
+    Check(!DllCall("IsHungAppWindow", "Ptr", w), "test setup: Windows counts the program as frozen already, so it was not really asked")
+    before := T_Closed(w)
+    Check(NotResponding(w), "a frozen program counts as healthy")
+    after := T_Closed(w)
+    Check(T_FrozenState(w) == 1, "test setup: the program was awake again before the answer came")
+    Check(after > before, "test setup: no window was closed during the question, so this row proves nothing")
+    Check(after < times, "the question ended only when the other program had stopped closing windows")
+}
+Test_QuestionForTheTitleBarEndsWhileWindowsClose() {
+    ; The same for the question of 150 ms. When no window closes in that time, it is asked again.
+    times := 300
+    w := Victim("hang", 100, 100, "mtt frozen under the mouse")[1]
+    T_Responds(w)
+    Check(hWinEventHook, "test setup: the app does not listen for closed windows")
+    if (!T_CloseWindows(w, 20, times))
+        return
+    T_Freeze(w)
+    Loop {
+        asked := !DllCall("IsHungAppWindow", "Ptr", w), before := T_Closed(w)
+        answer := HitTest(w, A_TickCount + 150)
+        after := T_Closed(w)
+    } until (after > before || after >= times || !asked)
+    Check(asked, "test setup: Windows counts the program as frozen already, so it was not really asked")
+    Check(T_FrozenState(w) == 1, "test setup: the program was awake again before the question ended")
+    Eq(answer, "", "answer of a frozen program")
+    Check(after > before, "test setup: no window was closed during a question, so this row proves nothing")
+    Check(after < times, "the question ended only when the other program had stopped closing windows")
+}
+Test_FrozenProgramInTheRescueDialogGoesToTheTray() {
+    w := Victim("hang", 100, 100, "mtt frozen orphan")[1]
+    T_Responds(w)
+    T_Orphan([w])
+    T_Freeze(w)
+    said := T_RescueLog(OnRescueRestoreAll)
+    T_StillFrozen(w, InStr(said, "is not responding"))
+    Eq(Tracked(), 1, "tracked windows")
+    Check(SavedHwnds().Has(w), "the window lost its record")
+    Check(InStr(said, " is not responding. "), "log: " said)
+}
+Test_FrozenProgramDoesNotFreezeTheExit() {
+    w := Victim("hang", 100, 100, "mtt frozen at exit")[1]
+    T_Responds(w)
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: hidden")
+    T_Freeze(w)
+    T_Exit()
+    T_StillFrozen(w, SavedHwnds().Has(w))       ; a window it had waited for would be shown, and have no record
+    Check(SavedHwnds().Has(w), "a window that is still hidden lost its record")
+    T_Wake(w)
+    T_Wait(() => Visible(w), "the window did not come back by itself")
+}
+Test_ProgramIsFrozenFromTheFirstMomentOn() {
+    ; Ask without a pause until Windows counts the program as frozen, after 5 seconds. Every answer
+    ; must be yes, also to the question that is running at that moment. That it was running shows in
+    ; its time: more than an instant. On a slow computer the moment can fall between two questions,
+    ; so there are three tries.
+    w := Victim("hang", 100, 100, "mtt frozen")[1]
+    T_Responds(w)
+    Check(!NotResponding(w), "a healthy program counts as frozen")
+    counted := false, running := false, times := ""
+    Loop 3 {
+        T_Freeze(w)
+        Loop {
+            before := DllCall("IsHungAppWindow", "Ptr", w)
+            start := A_TickCount
+            yes := NotResponding(w)
+            took := A_TickCount - start
+            now := DllCall("IsHungAppWindow", "Ptr", w)
+            if (T_FrozenState(w) != 1)      ; it woke up by itself after a minute, so that answer says nothing
+                break
+            Check(yes, "question " A_Index ", which took " took " ms: a frozen program counts as healthy")
+        } until (now)
+        if (T_FrozenState(w) == 1) {
+            counted := true
+            running := !before && took >= 100
+            times .= (times = "" ? "" : ", ") . (before ? "no question" : took " ms")
+            Check(NotResponding(w), "a program that Windows counts as frozen counts as healthy")
+            T_Wake(w)
+        }
+        T_Wait(() => !NotResponding(w), "a program that responds again counts as frozen")
+    } until (running)
+    Check(counted, "test setup: Windows never counted the program as frozen within a minute")
+    Check(running, "test setup: no question was running when Windows began to count the program as frozen, so this row did not see "
+        . "that case. The last question before that took: " (times = "" ? "none" : times))
 }
 Test_MenuListsWindowsWithTheSameTitle() {
     w := Victim("plain", 100, 100, "Untitled", "Untitled", "Restore &All")
@@ -312,7 +1153,7 @@ Test_RescueDropsWindowsClosedWhileDialogOpen() {
     w := Victim("plain", 100, 100, "mtt orphan 1", "mtt orphan 2")
     T_Orphan(w)
     WinClose(w[2])
-    WinWaitClose(w[2])
+    T_Wait(() => !DllCall("IsWindow", "Ptr", w[2]), "test setup: the window does not close")
     OnRescueCancel()
     Eq(Tracked(), 1, "tracked windows")
     Eq(SavedHwnds().Count, 1, "windows in the state file")
@@ -324,6 +1165,20 @@ Test_RescueRestoreAllKeepsWindowsHiddenMeanwhile() {
     OnRescueRestoreAll()
     Eq(Visible(w[1]), 1, "orphan visible")
     Check(SavedHwnds().Has(w[2]), "the window hidden while the dialog was open lost its record")
+}
+Test_RescueOffersAWindowWhoseProgramWasRenamed() {
+    ; Windows goes on reporting the old path of a running program, so the window is still known by it.
+    was := T_SANDBOX "\old-name.exe", now := T_SANDBOX "\new-name.exe"
+    FileCopy(A_AhkPath, was)
+    w := VictimOf(was, "plain", 100, 100, ["mtt renamed program"])
+    HideAndStash(w[1])
+    FileMove(was, now)
+    ShellNotifyDelete(Only().trayUid)
+    Groups.Clear()
+    RescueOrphanedWindows()
+    Check(IsObject(rescueGui), "the rescue dialog did not open")
+    OnRescueRestoreAll()
+    Eq(Visible(w[1]), 1, "visible after Restore All")
 }
 Test_ExitRestoresWindowsWaitingInRescueDialog() {
     w := Victim("plain", 100, 100, "mtt orphan at exit")
@@ -374,6 +1229,34 @@ Test_StateFileRoundTripsAwkwardTitles() {
         Eq(e.title, titles[i], "title " i)
         Eq(e.pid, 7, "pid " i)
     }
+}
+Test_StateFileRoundTripsVeryLongTitles() {
+    ; A web page can give its window such a title.
+    titles := [T_Repeat("a", 10000), T_Repeat('"', 5000), T_Repeat("\", 5000)]
+    for i, t in titles {
+        entry := T_Record(1000 + i)
+        entry.title := t
+        HiddenState_Append(entry)
+        back := HiddenState_Read(&complete)
+        Check(complete, "the file cannot be read after title " i)
+        Eq(back.Length, i, "entries after title " i)
+        if (back.Length == i)
+            Check(back[i].title == t, "title " i " came back changed, with " StrLen(back[i].title) " characters")
+    }
+
+    ; Written by an older version, which could not read it back.
+    entry := T_Record(5)
+    entry.title := titles[2], entry.hiddenAt := "2026-01-01T00:00:00Z"
+    Check(HiddenState_AtomicWrite(JsonEncodeHiddenState([entry])), "test setup: the file was not written")
+    T_ForgetRecords()
+    HiddenState_Append(T_Record(6))
+    Eq(T_SavedList(), "5 6", "records after one was added to such a file")
+}
+T_Repeat(text, times) {
+    out := ""
+    Loop times
+        out .= text
+    return out
 }
 Test_StateFileOfOlderVersionIsRead() {
     e := JsonDecodeHiddenState('{"version":1,"windows":[{"hwnd":5,"pid":6,"procName":"a.exe","procPath":"C:\\a.exe","title":"t","hiddenAt":"2026-01-01T00:00:00Z"}]}')
@@ -474,6 +1357,27 @@ Test_LoginTaskOfAnotherCopyIsLeftAlone() {
         SCHED_TASK_NAME := appTask
     }
 }
+Test_LoginTaskNamesTheAccountOfTheUser() {
+    out := T_SANDBOX "\whoami.txt"
+    T_RunToEnd(A_ComSpec ' /c whoami.exe /user /fo csv /nh > "' out '"', "Hide")
+    Check(RegExMatch(FileRead(out), '"(S-1-[\d-]+)"\s*$', &found), "test setup: whoami names no account: " FileRead(out))
+    Eq(UserSid(), found ? found[1] : "", "account")
+
+    ; Windows takes the account in that form. The task is off and is deleted at once.
+    svc := ComObject("Schedule.Service")
+    svc.Connect()
+    task := svc.NewTask(0)
+    task.Settings.Enabled := false
+    trigger := task.Triggers.Create(9)      ; TASK_TRIGGER_LOGON
+    trigger.UserId := UserSid()
+    task.Actions.Create(0).Path := A_WinDir "\System32\cmd.exe"
+    try {
+        svc.GetFolder("\").RegisterTaskDefinition("minimize-to-tray-test", task, 6, "", "", 3)
+        Check(svc.GetFolder("\").GetTask("minimize-to-tray-test").Definition.Triggers.Count == 1, "the task has no login trigger")
+    } finally {
+        try svc.GetFolder("\").DeleteTask("minimize-to-tray-test", 0)
+    }
+}
 Test_UnreadableDateDoesNotStopTheStart() {
     ; 1405 is 2026 in the Persian calendar; Windows has no dates before 1601.
     for date in ["1405-10-04T01:02:03Z", "not a date, but long enough"]
@@ -533,7 +1437,7 @@ Test_HotkeysWaitForTheStartToFinish() {
     EnvSet("MTT_TEST_OUT", out)
     for args, expected in Map("--veloapp-obsoleted 1.0.0", "1", "", "0") {
         try FileDelete(out)
-        RunWait(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
+        T_RunToEnd(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
         Eq(FileExist(out) ? FileRead(out) : "nothing", expected, "A_IsSuspended at the exit of a start with '" args "'")
     }
     EnvSet("LOCALAPPDATA", T_SANDBOX)
@@ -598,6 +1502,114 @@ Test_MissingGroupIconIsAddedAgain() {
     Critical(wasCritical)
     Check(DiagProbeIconExists(scriptGuiHwnd, uid), "icon still missing after a heartbeat")
 }
+Test_IconThatAppearsLateIsUsed() {
+    ; A busy Explorer reports a failure and adds the icon all the same. Here it is there from the
+    ; start, so every try to add it fails.
+    w := Victim("plain", 100, 100, "mtt late icon")
+    uid := nextTrayUid, said := ""
+    Check(ShellNotifyAdd(uid, DllCall("LoadIconW", "Ptr", 0, "Ptr", 32512, "Ptr"), "mtt late icon"), "test setup: icon not added")
+    Check(!ShellNotifyAdd(uid, DllCall("LoadIconW", "Ptr", 0, "Ptr", 32512, "Ptr"), "mtt late icon"), "test setup: the same icon was added twice")
+    SetTimer(CloseMessage, 50)
+    try {
+        HideAndStash(w[1])
+        Eq(said, "", "message shown")
+        Eq(Visible(w[1]), 0, "visible after hide")
+        Eq(Groups.Count, 1, "tray groups")
+        ClickTray(WM_LBUTTONUP)
+        Eq(Visible(w[1]), 1, "visible after a click on the icon")
+        Eq(Groups.Count, 0, "tray groups left")
+    } finally {
+        SetTimer(CloseMessage, 0)
+        ShellNotifyDelete(uid)
+    }
+
+    CloseMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
+}
+Test_IconThatAppearsDuringTheWaitIsUsed() {
+    ; As above, but the icon is not there yet when the first call has failed, only 150 ms later. So
+    ; the app has to wait before it looks. Without a window for its messages no icon can be added,
+    ; which makes the app's own tries fail until then. RegisterTrayGroup() is critical, so no timer
+    ; of AutoHotkey runs in it, but one of Windows does while it sleeps.
+    ;
+    ; An app that does not wait shows its message at once. After 900 ms or more the app did wait,
+    ; and this computer stood still; the message then begins with "test setup".
+    global scriptGuiHwnd
+    w := Victim("plain", 100, 100, "mtt icon during the wait")[1]
+    messages := scriptGuiHwnd, uid := nextTrayUid, icon := DllCall("LoadIconW", "Ptr", 0, "Ptr", 32512, "Ptr")
+    due := "", ran := false, firstTry := 0, added := 0, wasCritical := A_IsCritical
+    onTick := CallbackCreate(Tick, "F", 4)      ; never freed: Windows can have one more call under way
+    timer := DllCall("SetTimer", "Ptr", 0, "Ptr", 0, "UInt", 20, "Ptr", onTick, "Ptr")
+    try {
+        due := NoteRun
+        Critical("On")
+        Sleep(500)
+        Critical(wasCritical)
+        due := ""
+        Check(ran, "test setup: no timer of Windows runs while a critical thread sleeps")
+        if (!ran)
+            return
+        scriptGuiHwnd := 0
+        Check(!ShellNotifyAdd(uid, icon, "mtt icon during the wait"), "test setup: an icon without a window was added")
+        due := AddLate
+        start := A_TickCount
+        said := T_HideAndListen(w)
+        took := A_TickCount - start
+        Eq(said, "", (took >= 900 ? "test setup: this computer stood still: " : "") "message shown, " took " ms after the start of the hide")
+        Check(added, "the app went on without an icon")
+        Eq(Visible(w), 0, "visible after hide")
+        Eq(Groups.Count, 1, "tray groups")
+        ClickTray(WM_LBUTTONUP)
+        Eq(Visible(w), 1, "visible after a click on the icon")
+        Eq(Groups.Count, 0, "tray groups left")
+    } finally {
+        Critical(wasCritical)
+        due := ""
+        DllCall("KillTimer", "Ptr", 0, "Ptr", timer)
+        scriptGuiHwnd := messages
+        ShellNotifyDelete(uid)
+    }
+
+    Tick(hwnd, msg, id, time) {
+        if (due)
+            due()
+    }
+    NoteRun() {
+        ran := true
+    }
+    AddLate() {
+        ; The app takes the next number just before its first try.
+        if (nextTrayUid == uid || added)
+            return
+        if (!firstTry)
+            firstTry := A_TickCount
+        if (A_TickCount - firstTry < 150)
+            return
+        scriptGuiHwnd := messages
+        added := ShellNotifyAdd(uid, icon, "mtt icon during the wait")
+    }
+}
+T_HideAndListen(hwnd) {
+    ; Hide the window, close a message box that comes, and return its text.
+    said := ""
+    SetTimer(CloseMessage, 50)
+    try
+        HideAndStash(hwnd)
+    finally
+        SetTimer(CloseMessage, 0)
+    return said
+
+    CloseMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
+}
 Test_DiagLogIsCapped() {
     line := Format("{:1000}", "x") "`n", big := ""
     Loop 1100
@@ -607,6 +1619,21 @@ Test_DiagLogIsCapped() {
     DiagLog("after the cap")
     Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
     Check(FileExist(StrReplace(DIAG_LOG_FILE, ".log", ".prev.log")), "previous log not kept")
+}
+Test_DiagLogIsCappedInAnyFolder() {
+    ; The profile folder of a user named j.logan has ".log" in its name too.
+    global DIAG_LOG_FILE
+    logFile := DIAG_LOG_FILE, folder := T_SANDBOX "\j.logan"
+    DirCreate(folder)
+    DIAG_LOG_FILE := folder "\tray-diag.log"
+    try {
+        FileAppend(T_Repeat(Format("{:1000}", "x") "`n", 1100), DIAG_LOG_FILE, "UTF-8")
+        DiagLog("after the cap")
+        Check(FileGetSize(DIAG_LOG_FILE) < 1000, "log not rotated: " FileGetSize(DIAG_LOG_FILE) " bytes")
+        Check(FileExist(folder "\tray-diag.prev.log"), "previous log not kept")
+    } finally {
+        DIAG_LOG_FILE := logFile
+    }
 }
 Test_IconExtractionDoesNotLeak() {
     count := () => DllCall("GetGuiResources", "Ptr", DllCall("GetCurrentProcess", "Ptr"), "UInt", 1, "UInt")
@@ -752,5 +1779,106 @@ Test_UpdateHelperThatCannotStartKeepsTheApp() {
             said := WinGetText(box)
             WinClose(box)
         }
+    }
+}
+T_StandInHelper(code) {
+    ; A copy of AutoHotkey in the place of updater-helper.exe. The first word it is started with is
+    ; the command, "check", and AutoHotkey takes that for the script file to run.
+    FileCopy(A_AhkPath, A_ScriptDir "\updater-helper.exe", true)
+    try FileDelete(A_ScriptDir "\check")
+    FileAppend("#SingleInstance Off`n#NoTrayIcon`n" code "`n", A_ScriptDir "\check", "UTF-8")
+}
+T_RemoveHelper() {
+    ; Windows can hold a program file for a moment after the program has ended.
+    for name in ["updater-helper.exe", "check"]
+        T_Wait(Removed.Bind(A_ScriptDir "\" name), "cannot remove from the tests folder: " name)
+
+    Removed(file) {
+        try FileDelete(file)
+        return !FileExist(file)
+    }
+}
+Test_AnswerOfTheUpdateHelperIsTaken() {
+    answer := ""
+    T_StandInHelper('FileAppend("ok``n1.2.3``nnotes", A_Args[1], "UTF-8-RAW")')
+    try {
+        Check(RunUpdateHelper("check", "", Answered), "the helper was not started")
+        T_Wait(() => IsObject(answer), "the end of the helper was not noticed")
+        Eq(answer.status " " answer.version " " answer.text, "ok 1.2.3 notes", "answer")
+        left := 0
+        Loop Files APP_DATA_DIR "\update-*"
+            left++
+        Eq(left, 0, "answer files left")
+    } finally {
+        T_RemoveHelper()
+    }
+
+    Answered(result) {
+        answer := result
+    }
+}
+Test_AnswerForAnotherCopyIsLeftAlone() {
+    ; Two copies of the app, in two folders, use the same data folder. Our helper ends without an
+    ; answer, and the answer for the other copy arrives meanwhile.
+    theirs := APP_DATA_DIR "\update-check.txt", answer := ""
+    T_StandInHelper("ExitApp")
+    wasCritical := Critical("On")       ; the app looks for its answer in a timer: not before theirs is there
+    try {
+        Check(RunUpdateHelper("check", "", Answered), "the helper was not started")
+        FileAppend("ok`n9.9.9`nnotes", theirs, "UTF-8-RAW")
+        Critical(wasCritical)
+        T_Wait(() => IsObject(answer), "the end of the helper was not noticed")
+        Eq(answer.status, "error", "status")
+        Check(FileExist(theirs), "the other copy's answer was deleted")
+    } finally {
+        Critical(wasCritical)
+        try FileDelete(theirs)
+        T_RemoveHelper()
+    }
+
+    Answered(result) {
+        answer := result
+    }
+}
+Test_OldAnswerFilesAreDeleted() {
+    old := APP_DATA_DIR "\update-check-1.txt", fresh := APP_DATA_DIR "\update-check-2.txt", other := APP_DATA_DIR "\old-notes.txt"
+    try {
+        for path in [old, fresh, other]
+            FileAppend("ok`n9.9.9`nnotes", path, "UTF-8-RAW")
+        for path in [old, other]
+            FileSetTime(DateAdd(A_Now, -2, "Days"), path)
+        DeleteOldAnswerFiles()
+        Check(!FileExist(old), "an answer of two days ago is still there")
+        Check(FileExist(fresh), "an answer of today was deleted")
+        Check(FileExist(other), "a file that is no answer was deleted")
+    } finally {
+        for path in [old, fresh, other]
+            try FileDelete(path)
+    }
+}
+Test_FailedUpdateCheckIsLogged() {
+    said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: "No such host`r`nis known." }))
+    Check(InStr(said, "UPDATE-CHECK failed: No such host is known."), "log: <" said ">")
+    Eq(StrSplit(Trim(said, "`n"), "`n").Length, 1, "lines")
+    said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: "" }))
+    Check(InStr(said, "UPDATE-CHECK failed: no answer from the helper"), "log without a message: <" said ">")
+    Eq(T_DiagLog(() => OnUpdateChecked({ status: "none", version: "", text: "" })), "", "log when there is no newer version")
+}
+Test_UpdateThatCouldNotBeInstalledIsReported() {
+    ; updater-helper.exe then starts the app with /updatefailed. The notification cannot be seen
+    ; from here; a line in the log goes with it.
+    logFile := T_SANDBOX "\start\bilbospocketses\minimize-to-tray\tray-diag.log"
+    EnvSet("LOCALAPPDATA", T_SANDBOX "\start")
+    EnvSet("MTT_TEST_OUT", T_SANDBOX "\suspended.txt")
+    try {
+        for args, expected in Map("", 0, "/updatefailed", 1) {
+            try FileDelete(logFile)
+            T_RunToEnd(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
+            said := FileExist(logFile) ? FileRead(logFile, "UTF-8") : ""
+            Check(InStr(said, "==== DiagInit ===="), "test setup: no log of a start with '" args "'")
+            Eq(InStr(said, "UPDATE failed: ") ? 1 : 0, expected, "failure reported by a start with '" args "'")
+        }
+    } finally {
+        EnvSet("LOCALAPPDATA", T_SANDBOX)
     }
 }

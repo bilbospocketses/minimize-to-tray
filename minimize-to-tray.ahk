@@ -1,5 +1,6 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off     ; ReplaceRunningCopy() does it
+#WinActivateForce       ; otherwise WinActivate presses Alt when Windows refuses the front at first
 Persistent
 SetWorkingDir(A_ScriptDir)
 
@@ -56,11 +57,12 @@ global NID_SIZE := 976
 global Groups           := Map()         ; processName -> { windows: Array, trayUid: Int, hIcon: Int }
 global nextTrayUid      := 1             ; monotonic UID allocator
 global scriptGuiHwnd    := 0             ; hidden recipient hwnd for Shell_NotifyIcon callbacks
+global scriptGui        := 0             ; its Gui: AutoHotkey destroys a hidden one that nothing refers to
 global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.37"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.38"       ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -129,23 +131,36 @@ global hiddenRecordsLoaded := false    ; true once hiddenRecords holds what the 
 global rescueGui           := 0    ; modal Gui handle while open; 0 otherwise
 
 ; v1.0.7 exit flow: default-true so any non-user-initiated exit (logoff, shutdown,
-; Velopack update, crash) restores hidden windows for safety. User-initiated Exit
+; Velopack update) restores hidden windows for safety. User-initiated Exit
 ; via the tray menu opens a confirmation dialog that may flip this to false.
 global cleanupRestoreOnExit := true
 global exitGui              := 0   ; modal Gui handle for the exit confirmation
 
+; Gives the frozen window behind the one Windows shows in its place (see IsStandIn). Microsoft
+; does not document it, so it can be missing one day; the tests put a name here that does not exist.
+global FROZEN_WINDOW_LOOKUP := "user32\HungWindowFromGhostWindow"
+
 ;==============================================================================
 ; Triggers
 ;==============================================================================
-#+z::MinimizeFocused()
+#+z:: {
+    MinimizeFocused()
+    KeyWait("z")        ; holding the keys hides one window
+}
 
 ; v1.0.7 diagnostic hotkey. Dumps the active window's Win32 + DWM state to the
 ; clipboard so we can characterize windows where WinHide is silently ignored
 ; (Electron / Chromium with Win11 system backdrops). User runs against the target
 ; app, then pastes the clipboard contents. No UI feedback - the paste itself is
 ; the verification. Feeds v1.0.8's Electron-minimize fix design.
-+Esc::DumpActiveWindow()
+^!#z:: {
+    DumpActiveWindow()
+    KeyWait("z")        ; holding the keys writes the clipboard once
+}
 
+; Windows waits 300 ms for an answer about a click. After several late ones it drops the mouse
+; hook without a word, and middle-click is dead until a restart.
+#HotIfTimeout 200
 #HotIf MouseOverTitleBar()
 MButton::MinimizeUnderCursor()
 #HotIf
@@ -161,7 +176,8 @@ MButton::MinimizeUnderCursor()
 ; The .NET SDK's VelopackApp.Build().Run() handles these automatically, but our
 ; main exe is native AHK-compiled. We have to do it ourselves: detect any
 ; --veloapp-* arg and exit cleanly so Velopack's installer doesn't report a
-; timeout. On uninstall, remove the scheduled task and wipe app-scoped registry.
+; timeout. On uninstall, remove the scheduled task and wipe app-scoped registry, unless
+; another copy of the app still uses them.
 ReplaceRunningCopy()
 for arg in A_Args {
     if (arg = "--veloapp-install") {
@@ -180,10 +196,12 @@ for arg in A_Args {
     }
     if (arg = "--veloapp-uninstall") {
         ShowWindowsBeforeUninstall()
-        if (LoginTaskNeedsUpdate(true))     ; not when it starts another copy that still exists
+        ; When the task starts another copy that still exists, that copy uses the settings too.
+        if (LoginTaskNeedsUpdate(true)) {
             DeleteScheduledTask()
+            try RegDeleteKey(APP_REG_KEY)
+        }
         try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
-        try RegDeleteKey(APP_REG_KEY)
         ExitApp 0
     }
     if (SubStr(arg, 1, 10) = "--veloapp-") {
@@ -311,12 +329,15 @@ ResolveAppDataPaths() {
 }
 
 Initialize() {
-    global scriptGuiHwnd, winEventCallback, hWinEventHook
+    global scriptGui, scriptGuiHwnd, winEventCallback, hWinEventHook
 
     ; Hidden stub GUI whose hwnd receives Shell_NotifyIcon callback messages.
-    ; Never shown. Owns no visible UI.
+    ; Never shown. Owns no visible UI. No NoActivate here: the last such word wins, and that
+    ; one shows the window. Off the screen it would still get the front, and the keyboard, when
+    ; the last other window goes; from an elevated copy no normal program could then move the
+    ; pointer or press keys.
     scriptGui := Gui("+ToolWindow -Caption", "minimize-to-tray-stub")
-    scriptGui.Show("Hide x-1000 y-1000 w1 h1 NoActivate")
+    scriptGui.Show("Hide x-1000 y-1000 w1 h1")
     scriptGuiHwnd := scriptGui.Hwnd
 
     ; Register handler for tray callback message (WM_TRAYCALLBACK = 0x0401).
@@ -391,6 +412,7 @@ Initialize() {
 
     ResolveAppDataPaths()
     try DirCreate(APP_DATA_DIR)
+    try DeleteOldAnswerFiles()
 
     ; Always-visible app tray icon tooltip (SetTrayIconForUpdateState swaps in an
     ; "update available" variant once an update is found).
@@ -437,7 +459,7 @@ Initialize() {
     ; no elevation (UAC off, standard account) it would otherwise relaunch itself forever.
     if (runAsAdminState && !A_IsAdmin && A_IsCompiled && !HasArg("/elevating")) {
         try {
-            Run('*RunAs "' A_ScriptFullPath '" /elevating')
+            Run('*RunAs "' A_ScriptFullPath '" /elevating' (HasArg("/updatefailed") ? " /updatefailed" : ""))
             ExitApp
         }
     }
@@ -504,6 +526,13 @@ Initialize() {
 
     ; --- Tray-icon-loss telemetry + self-heal (see TRAY-ICON-LOSS section) ---
     DiagInit()
+
+    ; updater-helper.exe starts the app with this when it could not install the update for which
+    ; the app had closed.
+    if (HasArg("/updatefailed")) {
+        DiagLog("UPDATE failed: it could not be installed, this is still version " APP_VERSION)
+        TrayTip("The update could not be installed. This is still version " APP_VERSION ".", "minimize-to-tray", "Icon!")
+    }
 }
 
 ;==============================================================================
@@ -713,7 +742,7 @@ CreateOrUpdateScheduledTask(elevated := 0) {
         td.Principal.LogonType := 3       ; TASK_LOGON_INTERACTIVE_TOKEN
         td.Principal.RunLevel := elevated ? 1 : 0  ; HIGHEST or LUA
         trigger := td.Triggers.Create(9)  ; TASK_TRIGGER_LOGON
-        trigger.UserId := A_UserName
+        trigger.UserId := UserSid()
         trigger.Enabled := true
         action := td.Actions.Create(0)    ; TASK_ACTION_EXEC
         ; Fire-and-forget: cmd starts the app detached and exits immediately
@@ -731,6 +760,19 @@ CreateOrUpdateScheduledTask(elevated := 0) {
         return true
     }
     return false
+}
+
+UserSid() {
+    ; The account this process runs as, as "S-1-...". Unlike a bare name it cannot be mistaken for
+    ; another account's.
+    info := Buffer(256, 0)      ; TOKEN_USER. -4 = GetCurrentProcessToken(), which needs no closing
+    if (!DllCall("advapi32\GetTokenInformation", "Ptr", -4, "Int", 1, "Ptr", info, "UInt", info.Size, "UInt*", &size := 0))
+        throw OSError()
+    if (!DllCall("advapi32\ConvertSidToStringSidW", "Ptr", NumGet(info, 0, "Ptr"), "Ptr*", &text := 0))
+        throw OSError()
+    sid := StrGet(text, "UTF-16")
+    DllCall("LocalFree", "Ptr", text)
+    return sid
 }
 
 DeleteScheduledTask() {
@@ -1345,7 +1387,8 @@ CheckForUpdateAsync() {
     ; Only check when running as compiled exe inside a Velopack install
     if (!A_IsCompiled)
         return
-    RunUpdateHelper("check", "", OnUpdateChecked)
+    if (!RunUpdateHelper("check", "", OnUpdateChecked))
+        DiagLog("UPDATE-CHECK failed: updater-helper.exe is missing or did not start")
 }
 
 RunUpdateHelper(command, extraArgs, onDone) {
@@ -1361,7 +1404,7 @@ RunUpdateHelper(command, extraArgs, onDone) {
         return true
     if (!FileExist(helperPath))
         return false
-    resultFile := APP_DATA_DIR "\update-" command ".txt"
+    resultFile := APP_DATA_DIR "\update-" command "-" ProcessExist() ".txt"     ; another copy of the app has its own
     try DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
     try FileDelete(resultFile)
     try
@@ -1384,6 +1427,16 @@ RunUpdateHelper(command, extraArgs, onDone) {
     }
 }
 
+DeleteOldAnswerFiles() {
+    ; An app that closes while its helper runs leaves the answer behind. A younger file can belong
+    ; to a check that another copy of the app is making now.
+    global APP_DATA_DIR
+    Loop Files APP_DATA_DIR "\update-*.txt" {
+        if (DateDiff(A_Now, A_LoopFileTimeModified, "Days") >= 1)
+            try FileDelete(A_LoopFileFullPath)
+    }
+}
+
 ParseHelperResult(raw) {
     ; Line 1 = status, line 2 = version, the rest = release notes or an error message.
     parts := StrSplit(StrReplace(raw, "`r`n", "`n"), "`n", , 3)
@@ -1394,6 +1447,8 @@ ParseHelperResult(raw) {
 
 OnUpdateChecked(result) {
     global UpdateAvailable, UpdateVersion, UpdateNotes
+    if (result.status != "ok" && result.status != "none")
+        DiagLog("UPDATE-CHECK failed: " (result.text != "" ? RegExReplace(result.text, "\R+", " ") : "no answer from the helper"))
     if (UpdateAvailable || result.status != "ok" || result.version == "" || result.version = APP_VERSION)
         return
     UpdateAvailable := true
@@ -1653,44 +1708,115 @@ HideRequestRefusal(target) {
 }
 
 MouseOverTitleBar() {
-    global WM_NCHITTEST, HTCAPTION
+    ; The cursor is on a title bar when the window right under it says so (the empty title bar of
+    ; File Explorer is a child window) or when the top window does (in Settings a child window
+    ; that says no lies over the title bar). A child that answers "transparent" passes the
+    ; question to its parent. On true, the window to hide is the Last Found Window, which
+    ; AutoHotkey hands to the hotkey.
+    global HTCAPTION
+    static HTTRANSPARENT := -1, GA_PARENT := 1, WS_CAPTION := 0xC00000
 
-    MouseGetPos(, , &hwnd)
-    if (!hwnd)
+    MouseGetPos(, , &top, &hwnd, 3)     ; 3 = the child window itself, by its handle
+    if (!top)
         return false
+    deadline := A_TickCount + 150       ; for all questions together; below #HotIfTimeout
+    while (hwnd && hwnd != top) {
+        answer := HitTest(hwnd, deadline)
+        if (answer == "")
+            return false
+        if (answer == HTCAPTION) {
+            ; A child with a complete title bar of its own is a document window inside the program
+            ; (MDI): the click is the program's. The bars above are children without one.
+            if ((DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt") & WS_CAPTION) == WS_CAPTION)
+                return false
+            return WinExist("ahk_id " RootOf(top)) != 0
+        }
+        if (answer != HTTRANSPARENT)
+            break
+        hwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", GA_PARENT, "Ptr")
+    }
+    if (HitTest(top, deadline) != HTCAPTION)
+        return false
+    ; Windows Terminal's top window calls everything a title bar, its text and its tabs too. The
+    ; empty part of its tab bar is a child window, and a separate title bar is outside the client area.
+    cls := ""
+    try cls := WinGetClass("ahk_id " top)
+    if (cls == "CASCADIA_HOSTING_WINDOW_CLASS" && CursorInClientArea(top))
+        return false
+    return WinExist("ahk_id " RootOf(top)) != 0
+}
+
+RootOf(hwnd) {
+    ; A window put inside another one without being marked as its child is a top window for
+    ; MouseGetPos. The one to hide is the outermost.
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")   ; GA_ROOT
+    return root ? root : hwnd
+}
+
+HitTest(hwnd, deadline) {
+    ; What the window calls the spot under the cursor (HTCAPTION, HTCLIENT, ...), or "" when it
+    ; does not answer in time.
+    global WM_NCHITTEST
 
     ; WM_NCHITTEST takes SCREEN coordinates, as the target window itself sees them.
     ; MouseGetPos is not usable for that: it reports positions relative to the ACTIVE
     ; window's client area by default. Reading the cursor under the target's own DPI
     ; awareness keeps the point right on monitors with different scaling.
     pt := Buffer(8, 0)
-    ctx := DllCall("GetWindowDpiAwarenessContext", "Ptr", hwnd, "Ptr")
-    prev := ctx ? DllCall("SetThreadDpiAwarenessContext", "Ptr", ctx, "Ptr") : 0
+    prev := UseScalingOf(hwnd)
     ok := DllCall("GetCursorPos", "Ptr", pt)
-    if (prev)
-        DllCall("SetThreadDpiAwarenessContext", "Ptr", prev, "Ptr")
-    if (!ok)
-        return false
+    RestoreScaling(prev)
+    timeLeft := deadline - A_TickCount
+    if (!ok || timeLeft <= 0)
+        return ""
     x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
 
     lParam := ((y & 0xFFFF) << 16) | (x & 0xFFFF)
-    try {
-        result := SendMessage(WM_NCHITTEST, 0, lParam, , "ahk_id " hwnd, , , , 200)
-    } catch {
-        return false
-    }
-    return result == HTCAPTION
+    answer := AskWindow(hwnd, WM_NCHITTEST, lParam, timeLeft)
+    return answer == "" ? "" : answer << 32 >> 32       ; a 32-bit program's -1 arrives as 0xFFFFFFFF
+}
+
+AskWindow(hwnd, msg, lParam, limit, &late := false) {
+    ; What a window answers to a message, or "" when it does not within limit ms. late: whether the
+    ; time ran out; otherwise the window is gone, or Windows refused the question.
+    ; SMTO_BLOCK keeps everything else waiting meanwhile. Without it, as in AutoHotkey's own
+    ; SendMessage(), Windows lets in messages from other programs and the word of every window that
+    ; closes on the desktop, and starts the whole time again after each: the wait can go on forever.
+    static SMTO_BLOCK := 1, SMTO_ABORTIFHUNG := 2, ERROR_TIMEOUT := 1460
+    answer := 0
+    A_LastError := 0        ; Windows does not set it for every refusal, and DllCall() hands on the old one
+    ok := DllCall("SendMessageTimeoutW", "Ptr", hwnd, "UInt", msg, "Ptr", 0, "Ptr", lParam
+        , "UInt", SMTO_BLOCK | SMTO_ABORTIFHUNG, "UInt", limit, "Ptr*", &answer, "Ptr")
+    late := !ok && A_LastError == ERROR_TIMEOUT
+    return ok ? answer : ""
+}
+
+CursorInClientArea(hwnd) {
+    pt := Buffer(8, 0), area := Buffer(16, 0)
+    prev := UseScalingOf(hwnd)
+    ok := DllCall("GetCursorPos", "Ptr", pt)
+       && DllCall("ScreenToClient", "Ptr", hwnd, "Ptr", pt)
+       && DllCall("GetClientRect", "Ptr", hwnd, "Ptr", area)
+    RestoreScaling(prev)
+    x := NumGet(pt, 0, "Int"), y := NumGet(pt, 4, "Int")
+    return ok && x >= 0 && y >= 0 && x < NumGet(area, 8, "Int") && y < NumGet(area, 12, "Int")
+}
+
+UseScalingOf(hwnd) {
+    ; Screen positions are the ones the window itself sees, until RestoreScaling() gets what this
+    ; returned.
+    ctx := DllCall("GetWindowDpiAwarenessContext", "Ptr", hwnd, "Ptr")
+    return ctx ? DllCall("SetThreadDpiAwarenessContext", "Ptr", ctx, "Ptr") : 0
+}
+
+RestoreScaling(prev) {
+    if (prev)
+        DllCall("SetThreadDpiAwarenessContext", "Ptr", prev, "Ptr")
 }
 
 MinimizeUnderCursor() {
-    MouseGetPos(, , &hwnd)
-    if (!hwnd)
-        return
-    ; Resolve to the top-level window (in case the click landed on a child control).
-    rootHwnd := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")  ; GA_ROOT = 2
-    if (rootHwnd)
-        HideAndStash(rootHwnd)
-    else
+    ; The window MouseOverTitleBar() found. The cursor may be over another one by now.
+    if (hwnd := WinExist())
         HideAndStash(hwnd)
 }
 
@@ -1777,7 +1903,7 @@ DumpActiveWindow() {
     }
 
     ; Build the dump.
-    out := "minimize-to-tray Shift+Esc diagnostic`r`n"
+    out := "minimize-to-tray diagnostic`r`n"
          . "==========================================`r`n"
          . "Captured:        " FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ") "`r`n"
          . "App version:     " APP_VERSION "`r`n"
@@ -1805,12 +1931,19 @@ DumpActiveWindow() {
 ; Core flow
 ;==============================================================================
 HideAndStash(hwnd) {
+    if (standIn := IsStandIn(hwnd, &frozen)) {
+        DiagLog("HIDE hwnd=" hwnd " is what Windows shows for the frozen window hwnd=" frozen)
+        if (frozen)
+            hwnd := frozen
+    }
     refusal := HideRequestRefusal(hwnd)
     if (refusal != "") {
         DiagLog("HIDE refused hwnd=" hwnd ": " refusal)
         return
     }
     try {
+        if (standIn && !frozen)
+            throw Error("Windows does not say which window is frozen")
         pid      := WinGetPID("ahk_id " hwnd)
         procPath := ProcessGetPath(pid)
         ownerPid := AppPid(hwnd, pid)
@@ -1820,11 +1953,17 @@ HideAndStash(hwnd) {
         ; The window is gone, or Windows does not let us look at its program.
         DiagLog("HIDE failed hwnd=" hwnd ": " e.Message)
         if (DllCall("IsWindow", "Ptr", hwnd))
-            NotifyBlocked("another program", "hide")
+            NotifyBlocked(standIn ? "That program" : "another program", "hide", standIn)
         return
     }
     title := ""
     try title := WinGetTitle("ahk_id " hwnd)
+
+    ; WinHide would wait until the program responds again, and hotkeys and tray icons with it.
+    if (NotResponding(hwnd)) {
+        NotifyBlocked(procName, "hide", true)
+        return
+    }
 
     ; Register in tray group system (creates group + icon if first window of this type)
     if (!RegisterTrayGroup(hwnd, procName, appPath))
@@ -1851,7 +1990,97 @@ HideAndStash(hwnd) {
     }
     if (!DllCall("IsWindow", "Ptr", hwnd))
         UntrackWindow(hwnd)     ; closed while being hidden
+    else
+        GiveFrontAway(hwnd)
     UpdateGroupTooltip(procName)
+}
+
+GiveFrontAway(hwnd) {
+    ; Windows leaves a hidden window in front, and the keyboard with it: what the user types would
+    ; go to a program nobody sees. The next window gets the front, as after a normal minimize, or
+    ; the desktop when there is none or it does not take it.
+    if (!InFrontButHidden(hwnd))
+        return
+    asked := ""
+    ; WinActivate does not get the front away from a program that froze a moment ago.
+    AskWindow(hwnd, 0, 0, 200, &late)           ; WM_NULL
+    for target in [NextWindow(hwnd), DllCall("GetShellWindow", "Ptr")] {
+        if (!target || !InFrontButHidden(hwnd))
+            continue
+        asked .= (asked == "" ? "" : ", then ") . (A_Index = 1 ? "the next window hwnd=" : "the desktop hwnd=") . target
+        if (late)
+            DllCall("SetForegroundWindow", "Ptr", target)
+        else
+            try WinActivate("ahk_id " target)
+        since := A_TickCount
+        while (InFrontButHidden(hwnd) && A_TickCount - since < 200)
+            Sleep(10)
+    }
+    DiagLog("FRONT the hidden window hwnd=" hwnd " was in front; asked: " (asked == "" ? "nobody" : asked)
+        . "; in front afterwards hwnd=" DllCall("GetForegroundWindow", "Ptr"))
+}
+
+InFrontButHidden(hwnd) => DllCall("GetForegroundWindow", "Ptr") == hwnd && !DllCall("IsWindowVisible", "Ptr", hwnd)
+
+NextWindow(hwnd) {
+    ; The first window in Windows' own order that the user can see and work in, or 0. Also 0 when its
+    ; program does not answer: WinActivate would wait for it, without an end.
+    static GWL_EXSTYLE := -20, WS_EX_TOOLWINDOW := 0x80, WS_EX_NOACTIVATE := 0x08000000, DWMWA_CLOAKED := 14
+    for next in WinGetList() {
+        cloaked := 0, cls := ""
+        ; Not to work in: a menu or a tooltip in a window of its own, as Explorer has them (this class),
+        ; and a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE).
+        try cls := WinGetClass("ahk_id " next)
+        if (next = hwnd || HideRequestRefusal(next) != "" || DllCall("IsIconic", "Ptr", next)
+            || cls == "Xaml_WindowedPopupClass"
+            || DllCall("GetWindowLongW", "Ptr", next, "Int", GWL_EXSTYLE, "UInt") & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
+            continue
+        DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", next, "UInt", DWMWA_CLOAKED, "UInt*", &cloaked, "UInt", 4)
+        if (cloaked)            ; on another virtual desktop, or a Store app that waits in the background
+            continue
+        if (DllCall("IsHungAppWindow", "Ptr", next))
+            return 0
+        AskWindow(next, 0, 0, 200, &late)       ; WM_NULL
+        return late ? 0 : next
+    }
+    return 0
+}
+
+IsStandIn(hwnd, &frozen := 0) {
+    ; Once a program has been frozen for 5 seconds, Windows covers its window with one of its own:
+    ; the same place and title, class "Ghost", made by dwm.exe. That one gets the focus, so the
+    ; hotkey means it. The middle button does not: Windows keeps clicks on it from this app.
+    ; Windows does not let us look at its program. frozen is the window behind it, or 0 when
+    ; Windows does not say. A program may call a class of its own "Ghost" too: no frozen window is
+    ; behind that one, and it is not dwm.exe's.
+    global FROZEN_WINDOW_LOOKUP
+    frozen := 0, cls := "", pid := 0
+    try cls := WinGetClass("ahk_id " hwnd)
+    if (cls !== "Ghost")
+        return false
+    try frozen := DllCall(FROZEN_WINDOW_LOOKUP, "Ptr", hwnd, "Ptr")
+    if (frozen)
+        return true
+    DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid)
+    return ListedProcessName(pid) = "dwm.exe"
+}
+
+ListedProcessName(pid) {
+    ; The name in Windows' list of processes. ProcessGetName() has to open the process, which
+    ; Windows refuses for some of its own. "" when it is not there.
+    name := "", entry := Buffer(568, 0)         ; PROCESSENTRY32W (x64)
+    NumPut("UInt", entry.Size, entry)
+    list := DllCall("CreateToolhelp32Snapshot", "UInt", 2, "UInt", 0, "Ptr")    ; TH32CS_SNAPPROCESS
+    if (list == -1)
+        return ""
+    more := DllCall("Process32FirstW", "Ptr", list, "Ptr", entry)
+    while (more && name == "") {
+        if (NumGet(entry, 8, "UInt") == pid)
+            name := StrGet(entry.Ptr + 44)
+        more := DllCall("Process32NextW", "Ptr", list, "Ptr", entry)
+    }
+    DllCall("CloseHandle", "Ptr", list)
+    return name
 }
 
 AppPid(hwnd, pid) {
@@ -1866,21 +2095,44 @@ AppPid(hwnd, pid) {
     return corePid ? corePid : pid
 }
 
-ShowHiddenWindow(hwnd) {
+NotResponding(hwnd) {
+    ; Whether the window's program is frozen. Windows itself only says so after 5 seconds.
+    if (DllCall("IsHungAppWindow", "Ptr", hwnd))
+        return true
+    AskWindow(hwnd, 0, 0, 2000, &late)      ; WM_NULL
+    ; No answer for another reason: the window is gone, or Windows refused the question, at once for
+    ; an elevated program and for one that counts as frozen since just now. Only the last is a yes.
+    return late || DllCall("IsHungAppWindow", "Ptr", hwnd) != 0
+}
+
+ShowHiddenWindow(hwnd, &hung := false) {
     ; Returns true when the window is on screen again or no longer exists, false when it is
     ; still hidden (Windows blocks a non-elevated process from showing an elevated window).
+    ; hung is true when it is still hidden because its program does not respond: WinShow would
+    ; wait for that, so the window is only told to come back once it does.
+    hung := false
     if (!DllCall("IsWindow", "Ptr", hwnd))
         return true
-    try WinShow("ahk_id " hwnd)
+    if (hung := NotResponding(hwnd))
+        DllCall("ShowWindowAsync", "Ptr", hwnd, "Int", 5)   ; SW_SHOW
+    else
+        try WinShow("ahk_id " hwnd)
     return !DllCall("IsWindow", "Ptr", hwnd) || DllCall("IsWindowVisible", "Ptr", hwnd) != 0
 }
 
-NotifyBlocked(procName, what) {
+NotifyBlocked(procName, what, hung := false) {
     ; Tell the user why nothing happened. A tray notification, so it never blocks.
-    LogRescue("Windows refused to " what " a window of " procName)
-    TrayTip("Windows did not allow minimize-to-tray to " what " a window of " procName "."
-          . (A_IsAdmin ? "" : "`nIf that app runs as administrator, turn on Run as Administrator in this icon's menu.")
-          , "minimize-to-tray", "Icon!")
+    if (hung) {
+        text := procName . (what = "show"
+              ? " is not responding. Its window will come back when the app responds again."
+              : " is not responding, so its window cannot be hidden now.")
+        LogRescue(text)
+    } else {
+        text := "Windows did not allow minimize-to-tray to " what " a window of " procName "."
+              . (A_IsAdmin ? "" : "`nIf that app runs as administrator, turn on Run as Administrator in this icon's menu.")
+        LogRescue("Windows refused to " what " a window of " procName)
+    }
+    TrayTip(text, "minimize-to-tray", "Icon!")
 }
 
 UntrackWindow(hwnd) {
@@ -1907,12 +2159,15 @@ UntrackWindow(hwnd) {
     Critical(prevCritical)
 }
 
-RestoreWindow(procName, hwnd) {
+RestoreWindow(procName, hwnd, &hung := false) {
     ; Bring one tracked window back. A window that stays hidden keeps its tray entry and
-    ; its record, so it is never lost.
-    if (!ShowHiddenWindow(hwnd))
+    ; its record, so it is never lost. hung: as in ShowHiddenWindow().
+    if (!ShowHiddenWindow(hwnd, &hung))
         return false
     UntrackWindow(hwnd)
+    ; First the simple way: WinActivate skips it because of #WinActivateForce, and its own way fails
+    ; when the program in front froze a moment ago.
+    DllCall("SetForegroundWindow", "Ptr", hwnd)
     try WinActivate("ahk_id " hwnd)
     return true
 }
@@ -1921,7 +2176,7 @@ RegisterTrayGroup(hwnd, procName, exePath) {
     ; Shared private helper used by HideAndStash and StashAlreadyHidden.
     ; Adds hwnd to the procName group (creating + registering tray icon if needed).
     ; Returns true on success, false if Shell_NotifyIcon registration failed.
-    global Groups, nextTrayUid
+    global Groups, nextTrayUid, scriptGuiHwnd
 
     ; Critical: two hides at once must not create two icons for one app.
     prevCritical := Critical("On")
@@ -1945,10 +2200,12 @@ RegisterTrayGroup(hwnd, procName, exePath) {
         uid := nextTrayUid
         nextTrayUid++
 
-        ok := ShellNotifyAdd(uid, hIcon, procName)
-        if (!ok) {
-            Sleep(500)
-            ok := ShellNotifyAdd(uid, hIcon, procName)
+        Loop 2 {
+            if (ok := ShellNotifyAdd(uid, hIcon, procName))
+                break
+            Sleep(500)      ; a busy Explorer can add the icon after the call has given up
+            if (ok := DiagProbeIconExists(scriptGuiHwnd, uid))
+                break
         }
         if (ok)
             Groups[procName] := { windows: [hwnd], trayUid: uid, hIcon: hIcon }
@@ -2001,8 +2258,8 @@ DestroyGroup(procName) {
 }
 
 RestoreSpecific(procName, hwnd, *) {
-    if (HwndToGroup(hwnd) == procName && !RestoreWindow(procName, hwnd))
-        NotifyBlocked(procName, "show")
+    if (HwndToGroup(hwnd) == procName && !RestoreWindow(procName, hwnd, &hung))
+        NotifyBlocked(procName, "show", hung)
 }
 
 RestoreAll(procName, *) {
@@ -2012,15 +2269,17 @@ RestoreAll(procName, *) {
     ; Work from a copy, top of stack first: windows can close, and new ones can be hidden,
     ; while this runs.
     snapshot := Groups[procName].windows.Clone()
-    blocked := false
+    blocked := false, anyHung := false
     i := snapshot.Length
     while (i >= 1) {
-        if (HwndToGroup(snapshot[i]) == procName && !RestoreWindow(procName, snapshot[i]))
+        if (HwndToGroup(snapshot[i]) == procName && !RestoreWindow(procName, snapshot[i], &hung)) {
             blocked := true
+            anyHung := anyHung || hung
+        }
         i--
     }
     if (blocked)
-        NotifyBlocked(procName, "show")
+        NotifyBlocked(procName, "show", anyHung)
 }
 
 CloseAll(procName, *) {
@@ -2137,8 +2396,8 @@ OnTrayMessage(wParam, lParam, msg, hwnd) {
             DestroyGroup(foundProcName)
             return
         }
-        if (!RestoreWindow(foundProcName, group.windows[group.windows.Length]))
-            NotifyBlocked(foundProcName, "show")
+        if (!RestoreWindow(foundProcName, group.windows[group.windows.Length], &hung))
+            NotifyBlocked(foundProcName, "show", hung)
         return
     }
 
@@ -2281,7 +2540,7 @@ DiagLog(msg) {
     global DIAG_LOG_FILE
     try {
         if (FileExist(DIAG_LOG_FILE) && FileGetSize(DIAG_LOG_FILE) > 1048576)
-            FileMove(DIAG_LOG_FILE, StrReplace(DIAG_LOG_FILE, ".log", ".prev.log"), true)
+            FileMove(DIAG_LOG_FILE, RegExReplace(DIAG_LOG_FILE, "i)\.log$", ".prev.log"), true)
     }
     try FileAppend(FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss") "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
 }
@@ -2667,18 +2926,19 @@ ParseHiddenEntry(obj) {
         entry.hwnd := Integer(m[1])
     if RegExMatch(obj, '"pid"\s*:\s*(\d+)', &m)
         entry.pid := Integer(m[1])
-    ; String fields (greedy match up to closing quote, respecting backslash escapes)
-    if RegExMatch(obj, '"procName"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    ; String fields (match up to closing quote, respecting backslash escapes). "*+" never goes
+    ; back, so a very long title does not reach the limits of the regular expression.
+    if RegExMatch(obj, '"procName"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.procName := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"procPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"procPath"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.procPath := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"appPath"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"appPath"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.appPath := JsonUnescapeString(m[1])
     if (entry.appPath == "")
         entry.appPath := entry.procPath     ; written by a version before 1.0.34
-    if RegExMatch(obj, '"title"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"title"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.title := JsonUnescapeString(m[1])
-    if RegExMatch(obj, '"hiddenAt"\s*:\s*"((?:\\.|[^"\\])*)"', &m)
+    if RegExMatch(obj, '"hiddenAt"\s*:\s*"((?:\\.|[^"\\])*+)"', &m)
         entry.hiddenAt := JsonUnescapeString(m[1])
     if (entry.hwnd == 0)
         return ""    ; required field missing - drop entry
@@ -3089,13 +3349,13 @@ OnRescueRestoreAll(*) {
 }
 
 RescueRestore(entry) {
-    ; Back to view; a window Windows does not let us show goes to the tray instead.
-    if (ShowHiddenWindow(entry.hwnd)) {
+    ; Back to view; a window that cannot be shown now goes to the tray instead.
+    if (ShowHiddenWindow(entry.hwnd, &hung)) {
         HiddenState_Remove(entry.hwnd)
         return
     }
     StashAlreadyHidden(entry)
-    NotifyBlocked(entry.procName, "show")
+    NotifyBlocked(entry.procName, "show", hung)
 }
 
 OnRescueCancel(*) {

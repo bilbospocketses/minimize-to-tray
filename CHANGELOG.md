@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.38] - 2026-12-26
+
+### Fixed
+- **What you type no longer goes to a window you have just hidden.** The hidden window kept the keyboard, so what you typed reached a program you could not see. Now the next open window comes to the front, or the desktop when no other window is open. Only a program that stops responding at that very moment can still keep the keyboard.
+- **Middle-click inside Windows Terminal no longer sends the whole window to the tray.** Terminal calls every spot of its window a title bar, its text and its tabs too. Only the empty part of its tab bar counts now.
+- **Middle-click on the empty title bar of File Explorer works.** That part belongs to a window inside the window, which was never asked.
+- **Middle-click hides the window you clicked**, also when the mouse has moved on to another one by the time the click is handled.
+- **Middle-click keeps working after the app was busy.** When a program answers too late about a click several times, Windows can stop asking it, without a word. Middle-click then did nothing until the app was restarted. The app now gives up in time.
+- **A program that does not respond no longer freezes the app.** A click on its tray icon, or `Win+Shift+Z` on its window, held up every hotkey and tray icon until the program responded again. Now the app waits about two seconds at most for each window, and then a notification says that the program is not responding. During that wait, a middle-click on the title bar of another window goes to that program and does not hide the window. Another `Win+Shift+Z` or a click on another tray icon during that wait is lost; do it once more. A hidden window comes back by itself once it responds, and a visible one is not hidden. The same holds for `Win+Shift+Z` on the window marked "(Not Responding)" that Windows shows in the place of a frozen one after a few seconds.
+- **The app no longer takes the keyboard when the last open window goes.** The window it receives its tray clicks with was meant to be hidden, but was only off the screen, so Windows could put it in front. What you typed then went nowhere. With *Run as Administrator* on, other programs could also not move the mouse or press keys until you clicked something.
+- **Holding `Win+Shift+Z` hides one window.** It went on with the next one for as long as the keys were down.
+- **A very long window title no longer stops the record of hidden windows.** With a title of a few thousand characters the file could be written but not read back, so no window was recorded any more, also after a restart. A file with such a title is read again.
+- **No more "failed twice" message when the tray icon is there.** When Explorer was busy, the icon could appear after the app had been told that it failed. The window then stayed on screen, and the icon did nothing.
+- **A failed update check leaves a line in `tray-diag.log`** with the reason. It left no trace.
+- **An update that cannot be installed says so.** When the installation could not be started after the app had closed for it, the old version came back without a word.
+- **Two copies of the app no longer take each other's answer** when both check for an update at the same moment.
+- **Uninstalling one copy keeps the settings of the other.** When *Run on login* starts another copy that still exists, the theme and *Run as Administrator* stay as they are, as the login task already did.
+- `tray-diag.log` is also capped when the path of your profile folder contains ".log".
+
+### Changed
+- **The diagnostic key is `Ctrl+Alt+Win+Z`, no longer `Shift+Esc`.** `Shift+Esc` belongs to other programs again; it opens the task manager of Chrome and Edge, for example. Holding the new keys writes the clipboard once.
+- **The login task is made for your account's ID (SID) instead of its bare name**, so it cannot be taken for another account of the same name on a PC in a company network. With *Run as Administrator* on, a task that is there already is renewed at the next start. Without it, it is not rewritten: if *Run on login* did not work for you, turn it off and on again once.
+- **The window that takes requests to minimize a named window is hidden now**, as the README always said. `FindWindow` finds it as before; an AutoHotkey script needs `DetectHiddenWindows(true)`.
+- **Docs** say what happens to hidden windows after a crash and after a restart, and no longer promise that `Win+Shift+Z` works in every app.
+
 ## [1.0.37] - 2026-12-25
 
 ### Changed
