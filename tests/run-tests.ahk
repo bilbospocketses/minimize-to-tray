@@ -34,7 +34,11 @@ T_RunAll() {
         Test_MiddleClickWorksAfterTheAppWasBusy,
         Test_HoldingTheHotkeyHidesOneWindow,
         Test_HiddenWindowIsNotInFrontAnyMore,
+        Test_WindowRightBehindGetsTheFront,
         Test_PopupIsNotTheNextWindow,
+        Test_LockedWindowIsNotTheNextWindow,
+        Test_WindowAboveGetsTheFrontWhenNoneIsBehind,
+        Test_SlowDesktopIsNotAFrozenOne,
         Test_WindowComesBackInFrontOfAFrozenOne,
         Test_HoldingTheDiagnosticKeysWritesOnce,
         Test_ShiftEscIsLeftToOtherPrograms,
@@ -244,13 +248,60 @@ T_InFront(hwnd) {
 }
 T_CouldBeNext(hwnd) {
     ; Whether the app could take this one for the next window after a hide: it passes over what is not
-    ; on the screen or minimized, and popups, tool windows and windows that do not want the front.
+    ; on the screen or minimized, and popups, tool windows, disabled windows and windows that do not want the front.
     ; 0x08000080 is WS_EX_NOACTIVATE and WS_EX_TOOLWINDOW.
     cloaked := 0, cls := "", style := 0x80
     DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
     try cls := WinGetClass(hwnd), style := WinGetExStyle(hwnd)
     return !cloaked && !(style & 0x08000080)
         && cls != "Xaml_WindowedPopupClass" && !DllCall("IsIconic", "Ptr", hwnd) && HideRequestRefusal(hwnd) == ""
+        && DllCall("IsWindowEnabled", "Ptr", hwnd)
+}
+T_RightBehind(hwnd, wanted*) {
+    ; Whether the wanted windows come right behind this one, in their order. What the app passes over
+    ; may lie in between: there are always hidden windows, and a popup of Explorer's can come at any moment.
+    at := 0
+    for other in WinGetList() {
+        if (other = hwnd) {
+            at := 1
+        } else if (at && other = wanted[at]) {
+            if (++at > wanted.Length)
+                return true
+        } else if (at && T_CouldBeNext(other)) {
+            return false
+        }
+    }
+    return false
+}
+T_OthersOnTheScreen(stay*) {
+    ; Every window that the app could take for the next one, but for these.
+    list := []
+    for hwnd in WinGetList() {
+        isOurs := false
+        for one in stay
+            isOurs := isOurs || one = hwnd
+        if (!isOurs && T_CouldBeNext(hwnd))
+            list.Push(hwnd)
+    }
+    return list
+}
+T_HideTheOthers(away, stay*) {
+    ; Hides them, and puts them into away for T_ShowAgain(), which the row calls in its finally.
+    for hwnd in T_OthersOnTheScreen(stay*) {
+        away.Push(hwnd)
+        try WinHide(hwnd)
+    }
+}
+T_ShowAgain(away) {
+    for hwnd in away
+        try WinShow(hwnd)       ; it throws for a window that was closed meanwhile
+}
+T_FrontAfterAHide(wanted) {
+    ; What is in front, once it is the wanted window or after a second.
+    since := A_TickCount
+    while (DllCall("GetForegroundWindow", "Ptr") != wanted && A_TickCount - since < 1000)
+        Sleep(20)
+    return DllCall("GetForegroundWindow", "Ptr")
 }
 T_PointAt(x, y, hwnd, onChild := false) {
     ; Put the cursor there, and make sure that it is over that window and over a child of it or not.
@@ -605,9 +656,9 @@ Test_HiddenWindowIsNotInFrontAnyMore() {
         return
     ; Everything else on the screen, such as the console this runs in, is away meanwhile.
     away := []
-    for hwnd in OnTheScreen()
-        away.Push(hwnd), WinHide(hwnd)
     try {
+        for hwnd in OnTheScreen()
+            away.Push(hwnd), WinHide(hwnd)
         Eq(OnTheScreen().Length, 0, "test setup: other windows on the screen")
         if (HiddenByTheHotkey(last)) {
             Eq(DllCall("GetForegroundWindow", "Ptr"), next, "in front after the hide, with a second window open")
@@ -618,7 +669,7 @@ Test_HiddenWindowIsNotInFrontAnyMore() {
         }
     } finally {
         for hwnd in away
-            WinShow(hwnd)
+            try WinShow(hwnd)       ; it throws for a window that was closed meanwhile
     }
 
     HiddenByTheHotkey(hwnd) {
@@ -643,9 +694,33 @@ Test_HiddenWindowIsNotInFrontAnyMore() {
         return list
     }
 }
+Test_WindowRightBehindGetsTheFront() {
+    ; A window that is always on top comes before the hidden one in Windows' order, so a search from the
+    ; top would find it first.
+    w := Victim("plain", 100, 100, "mtt always on top", "mtt hidden in front", "mtt right behind")
+    onTop := w[1], last := w[2], next := w[3]
+    WinSetAlwaysOnTop(true, onTop)
+    if (!T_Wait(Ready, "test setup: the windows are not in the order wanted"))
+        return
+    HideAndStash(last)
+    Eq(Visible(last), 0, "test setup: hidden")
+    since := A_TickCount
+    while (DllCall("GetForegroundWindow", "Ptr") != next && A_TickCount - since < 1000)
+        Sleep(20)
+    front := DllCall("GetForegroundWindow", "Ptr")
+    Check(front != onTop, "the window that is always on top got the front, not the one right behind the hidden one")
+    Eq(front, next, "in front after the hide")
+    Eq(Visible(onTop) " " Visible(next), "1 1", "test setup: the other two are visible")
+
+    Ready() {
+        ; In front the one to be hidden, above it the one that is always on top, right behind it the next one.
+        return T_InFront(next) && T_InFront(last) && T_RightBehind(onTop, last, next) && WinActive(last)
+    }
+}
 Test_PopupIsNotTheNextWindow() {
-    ; A menu or a tooltip can have a window of its own: visible, above all others, and nobody can work
-    ; in it. The same goes for a window that says itself that it does not want the front.
+    ; A menu or a tooltip can have a window of its own: visible, and nobody can work in it. The same
+    ; goes for a window that says itself that it does not want the front. Each of the two lies right
+    ; behind the hidden window here, where the app looks first.
     w := Victim("plain", 100, 100, "mtt hidden with a popup open", "mtt behind a popup")
     last := w[1], next := w[2]
     popup := Victim("popup", 500, 100, "mtt popup")[1], shy := Victim("plain", 500, 350, "mtt wants no front")[1]
@@ -655,9 +730,9 @@ Test_PopupIsNotTheNextWindow() {
     Eq(WinGetExStyle(shy) & 0x08000080, 0x08000000, "test setup: style of the window that wants no front")
     WinHide(popup), WinHide(shy)
     for one in [popup, shy] {
-        above := one        ; Ready() would not see the loop's own variable: a nested function never does
-        how := above = popup ? "with a popup above the next window" : "with a window above the next one that wants no front"
-        WinShow(above), WinSetAlwaysOnTop(true, above)
+        between := one      ; Ready() would not see the loop's own variable: a nested function never does
+        how := between = popup ? "with a popup right behind the hidden window" : "with a window right behind the hidden one that wants no front"
+        WinShow(between)
         if (T_Wait(Ready, "test setup: the windows are not in the order wanted, " how)) {
             HideAndStash(last)
             Eq(Visible(last), 0, "test setup: hidden")
@@ -665,28 +740,93 @@ Test_PopupIsNotTheNextWindow() {
             while (DllCall("GetForegroundWindow", "Ptr") != next && A_TickCount - since < 1000)
                 Sleep(20)
             Eq(DllCall("GetForegroundWindow", "Ptr"), next, "in front after the hide, " how)
-            Eq(Visible(above), 1, "test setup: still visible, " how)
+            Eq(Visible(between), 1, "test setup: still visible, " how)
             ClickTray(WM_LBUTTONUP)
         }
-        WinHide(above)
+        WinHide(between)
     }
 
     Ready() {
-        ; In front the one to be hidden, right behind it the next one, and the popup above that. A popup
-        ; of Explorer's own may be open, too.
+        ; In front the one to be hidden, then the popup, then the next one.
         if (!T_InFront(next) || !T_InFront(last))
             return false
-        seen := false
-        for hwnd in WinGetList() {
-            if (hwnd = next)
-                return seen && WinActive(last)
-            if (hwnd = above)
-                seen := true
-            else if (hwnd != last && T_CouldBeNext(hwnd))
-                return false
-        }
-        return false
+        DllCall("SetWindowPos", "Ptr", between, "Ptr", last, "Int", 0, "Int", 0, "Int", 0, "Int", 0
+            , "UInt", 0x13)     ; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        return T_RightBehind(last, between, next) && WinActive(last)
     }
+}
+Test_LockedWindowIsNotTheNextWindow() {
+    ; A box that is always on top has locked its program's window, which lies right behind the hidden one.
+    ; Nobody can work in that window: the box gets the front.
+    w := Victim("plain", 100, 100, "mtt box always on top", "mtt locked by its box")
+    box := w[1], locked := w[2], last := Victim("plain", 500, 100, "mtt hidden before a locked one")[1], away := []
+    try {
+        WinSetAlwaysOnTop(true, box)
+        if (!T_Wait(Ready, "test setup: the windows are not in the order wanted, or others are there"))
+            return
+        HideAndStash(last)
+        Eq(Visible(last), 0, "test setup: hidden")
+        front := T_FrontAfterAHide(box)
+        Check(front != locked, "the locked window got the front")
+        Eq(front, box, "in front after the hide")
+        Eq(Visible(box) " " Visible(locked) " " DllCall("IsWindowEnabled", "Ptr", locked), "1 1 0", "test setup: both are visible, and the one is still locked")
+    } finally {
+        try WinSetEnabled(true, locked)
+        T_ShowAgain(away)
+    }
+
+    Ready() {
+        ; In front the one to be hidden, above it the box, right behind it the locked one, and nothing else.
+        T_HideTheOthers(away, box, last, locked)
+        WinSetEnabled(true, locked)
+        if (!T_InFront(locked) || !T_InFront(last))
+            return false
+        WinSetEnabled(false, locked)
+        return T_RightBehind(box, last, locked) && WinActive(last) && !T_OthersOnTheScreen(box, last, locked).Length
+    }
+}
+Test_WindowAboveGetsTheFrontWhenNoneIsBehind() {
+    ; The search begins behind the hidden window. When it finds nothing there, it goes on from the top.
+    w := Victim("plain", 100, 100, "mtt always on top and alone", "mtt hidden with none behind"), above := w[1], last := w[2], away := []
+    try {
+        WinSetAlwaysOnTop(true, above)
+        if (!T_Wait(Ready, "test setup: the windows are not in the order wanted, or others are there"))
+            return
+        HideAndStash(last)
+        Eq(Visible(last), 0, "test setup: hidden")
+        Eq(T_FrontAfterAHide(above), above, "in front after the hide")
+        Eq(Visible(above), 1, "test setup: the other one is visible")
+    } finally {
+        T_ShowAgain(away)
+    }
+
+    Ready() {
+        T_HideTheOthers(away, above, last)
+        return T_InFront(last) && T_RightBehind(above, last) && WinActive(last) && !T_OthersOnTheScreen(above, last).Length
+    }
+}
+Test_SlowDesktopIsNotAFrozenOne() {
+    ; A window that needs 0.6 s for each answer stands for the desktop. It also lies right behind the hidden
+    ; one, so it is first asked as the next window, for 0.2 s, which is too short for it. As the desktop it
+    ; gets 2 s. This window counts its answers: the app must have waited for the second one.
+    last := Victim("plain", 100, 100, "mtt hidden before a slow desktop")[1], slow := Victim("slow", 500, 100, "mtt slow desktop")[1]
+    if (!T_Wait(Ready, "test setup: the windows are not in the order wanted"))
+        return
+    T_Responds(last), T_Responds(slow)
+    before := Answers()
+    WinHide(last)
+    if (!InFrontButHidden(last)) {
+        Check(false, "test setup: Windows itself has given the front to another window")
+        return
+    }
+    wrote := T_DiagLog(() => GiveFrontAway(last, slow))
+    given := Answers() - before
+    Check(InStr(wrote, "asked: the desktop hwnd=" slow ";"), "test setup: another window was asked, too: " wrote)
+    Check(given >= 2, "the slow desktop was taken for a frozen one: " given " of 2 answers were there when the app went on")
+    Eq(T_FrontAfterAHide(slow), slow, "in front after that")
+
+    Ready() => T_InFront(slow) && T_InFront(last) && T_RightBehind(last, slow) && WinActive(last)
+    Answers() => DllCall("GetPropW", "Ptr", slow, "Str", "mtt-test-answers", "Ptr")
 }
 Test_WindowComesBackInFrontOfAFrozenOne() {
     ; WinActivate alone does not get the front away from a program that froze a moment ago.
@@ -703,12 +843,17 @@ Test_WindowComesBackInFrontOfAFrozenOne() {
     Check(ready, "test setup: the frozen window is not in front, or Windows counts it as frozen already")
     if (!ready)
         return
+    since := A_TickCount
     ClickTray(WM_LBUTTONUP)
     clicked := A_TickCount
     while (DllCall("GetForegroundWindow", "Ptr") != w && A_TickCount - clicked < 1000)
         Sleep(20)
     result := DllCall("GetForegroundWindow", "Ptr")
-    Check(JustFrozen(), "test setup: the program was awake again, or Windows counted it as frozen, before the result was there")
+    ; The result says nothing once the program is awake again, or once Windows counts it as frozen.
+    asleep := T_FrozenState(inFront) == 1, counted := DllCall("IsHungAppWindow", "Ptr", inFront)
+    Check(asleep, "test setup: the program was awake again before the result was there")
+    Check(!asleep || !counted, "the app took too long: Windows counted the program in front as frozen before the result "
+        . "was there. The click took " (clicked - since) " ms")
     Eq(Visible(w), 1, "visible after a click on its tray icon")
     Eq(result, w, "in front after a click on its tray icon")
 

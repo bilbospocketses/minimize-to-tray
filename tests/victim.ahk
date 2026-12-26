@@ -15,6 +15,7 @@
 ;               windows that answer the question for the title bar as real programs do (see hitTests).
 ;               The window's properties "mtt-test-down" and "mtt-test-up" count the middle clicks on
 ;               a title bar that reach the program
+;   slow        takes 0.6 s for each answer to WM_NULL. The window's property "mtt-test-answers" counts them
 ;   hang        freezes on message 0x8001, for a minute or until the event "mtt-test-wake-<pid>" is set.
 ;               The window's property "mtt-test-frozen" is 1 while it is frozen and 2 after that
 ;   click       no windows: clicks the middle mouse button <x> times where the cursor is, and exits. With
@@ -42,6 +43,7 @@ global hitTests := Map(
     "inside",   { cls: "mtt-hit-test", top: 1, inner: 2 },
     "document", { cls: "mtt-hit-test", top: 1, child: 2, childStyle: 0x00C00000 },     ; WS_CAPTION: several documents in one window
     "popup",    { cls: "Xaml_WindowedPopupClass", top: 1 },      ; a menu or a tooltip in a window of its own
+    "slow",     { cls: "mtt-hit-test", top: 2 },
     "ghost",    { cls: "Ghost", top: 2 })       ; a program's own window with the class name of Windows' stand-in for a frozen one
 global hitAnswers := Map()      ; window -> its answer
 
@@ -173,6 +175,10 @@ AnswerHitTest(hwnd, msg, wParam, lParam) {
     msg &= 0xFFFFFFFF       ; the upper half of the slot is undefined
     if (msg = 0x0084 && hitAnswers.Has(hwnd))       ; WM_NCHITTEST
         return hitAnswers[hwnd]
+    if (msg = 0 && mode = "slow") {         ; WM_NULL
+        DllCall("Sleep", "UInt", 600)
+        DllCall("SetPropW", "Ptr", hwnd, "Str", "mtt-test-answers", "Ptr", DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-answers", "Ptr") + 1)
+    }
     if (msg = 0x00A7 || msg = 0x00A8) {     ; WM_NCMBUTTONDOWN, WM_NCMBUTTONUP
         top := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr"), name := (msg = 0x00A7) ? "mtt-test-down" : "mtt-test-up"
         DllCall("SetPropW", "Ptr", top, "Str", name, "Ptr", DllCall("GetPropW", "Ptr", top, "Str", name, "Ptr") + 1)

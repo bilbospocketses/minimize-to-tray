@@ -62,7 +62,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.38"       ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.39"      ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -1995,7 +1995,7 @@ HideAndStash(hwnd) {
     UpdateGroupTooltip(procName)
 }
 
-GiveFrontAway(hwnd) {
+GiveFrontAway(hwnd, desktop := DllCall("GetShellWindow", "Ptr")) {
     ; Windows leaves a hidden window in front, and the keyboard with it: what the user types would
     ; go to a program nobody sees. The next window gets the front, as after a normal minimize, or
     ; the desktop when there is none or it does not take it.
@@ -2004,10 +2004,15 @@ GiveFrontAway(hwnd) {
     asked := ""
     ; WinActivate does not get the front away from a program that froze a moment ago.
     AskWindow(hwnd, 0, 0, 200, &late)           ; WM_NULL
-    for target in [NextWindow(hwnd), DllCall("GetShellWindow", "Ptr")] {
+    for target in [NextWindow(hwnd), desktop] {
         if (!target || !InFrontButHidden(hwnd))
             continue
         asked .= (asked == "" ? "" : ", then ") . (A_Index = 1 ? "the next window hwnd=" : "the desktop hwnd=") . target
+        ; For a frozen desktop WinActivate would wait without an end, or do nothing. One that is only
+        ; slow needs it: after a middle click Windows refuses a plain SetForegroundWindow. NextWindow()
+        ; has asked the other one already.
+        if (A_Index = 2 && !late)
+            late := NotResponding(target)
         if (late)
             DllCall("SetForegroundWindow", "Ptr", target)
         else
@@ -2023,16 +2028,26 @@ GiveFrontAway(hwnd) {
 InFrontButHidden(hwnd) => DllCall("GetForegroundWindow", "Ptr") == hwnd && !DllCall("IsWindowVisible", "Ptr", hwnd)
 
 NextWindow(hwnd) {
-    ; The first window in Windows' own order that the user can see and work in, or 0. Also 0 when its
-    ; program does not answer: WinActivate would wait for it, without an end.
+    ; The first window behind the hidden one that the user can see and work in, in Windows' own order.
+    ; When there is none, the first one from the top: a window that is always on top comes last. 0 when
+    ; there is none at all, and when the program of the one found does not answer: WinActivate would
+    ; wait for it, without an end.
     static GWL_EXSTYLE := -20, WS_EX_TOOLWINDOW := 0x80, WS_EX_NOACTIVATE := 0x08000000, DWMWA_CLOAKED := 14
-    for next in WinGetList() {
+    windows := WinGetList()     ; from the top down, hidden ones too: DetectHiddenWindows is on
+    place := 0                  ; stays 0 when the hidden window was closed meanwhile
+    for i, other in windows {
+        if (other = hwnd)
+            place := i
+    }
+    Loop windows.Length {
+        next := windows[Mod(place + A_Index - 1, windows.Length) + 1]
         cloaked := 0, cls := ""
         ; Not to work in: a menu or a tooltip in a window of its own, as Explorer has them (this class),
-        ; and a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE).
+        ; a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE), and a
+        ; disabled one: a dialog of its program has locked it, and only the dialog takes keys.
         try cls := WinGetClass("ahk_id " next)
         if (next = hwnd || HideRequestRefusal(next) != "" || DllCall("IsIconic", "Ptr", next)
-            || cls == "Xaml_WindowedPopupClass"
+            || cls == "Xaml_WindowedPopupClass" || !DllCall("IsWindowEnabled", "Ptr", next)
             || DllCall("GetWindowLongW", "Ptr", next, "Int", GWL_EXSTYLE, "UInt") & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
             continue
         DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", next, "UInt", DWMWA_CLOAKED, "UInt*", &cloaked, "UInt", 4)
