@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **After a hide, the window right behind the hidden one comes to the front**, also when another window is always on top. That other window got the front, and what you typed went there.
+- **Hiding the last open window no longer freezes the app when the desktop has just stopped responding.** It waited for the desktop, and every hotkey and tray icon with it.
+
 ## [1.0.38] - 2026-12-26
 
 ### Fixed
