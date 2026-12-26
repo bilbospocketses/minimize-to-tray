@@ -92,6 +92,7 @@ T_RunAll() {
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
         Test_AboutOpensWithADamagedImage,
+        Test_AboutLabelsCanBeReadInBothThemes,
         Test_ThemeSwitchReachesEveryOpenDialog,
         Test_ThemePillTooltips,
         Test_DarkModeFunctionsAreFound,
@@ -1814,6 +1815,84 @@ Test_AboutOpensWithADamagedImage() {
     } finally {
         appImagePath := image
         CloseAbout()
+    }
+}
+T_Pixels(x, y, w, h) {
+    ; The colors on the screen there, line by line, as 0xRRGGBB.
+    screen := DllCall("GetDC", "Ptr", 0, "Ptr"), copy := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
+    bitmap := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", w, "Int", h, "Ptr"), was := DllCall("SelectObject", "Ptr", copy, "Ptr", bitmap, "Ptr")
+    copied := DllCall("BitBlt", "Ptr", copy, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", screen, "Int", x, "Int", y, "UInt", 0x00CC0020)     ; SRCCOPY
+    DllCall("SelectObject", "Ptr", copy, "Ptr", was)
+    info := Buffer(40, 0), bits := Buffer(w * h * 4, 0), colors := []           ; BITMAPINFOHEADER, 32 bits for each pixel, from the top
+    NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 32, info)
+    lines := DllCall("GetDIBits", "Ptr", copy, "Ptr", bitmap, "UInt", 0, "UInt", h, "Ptr", bits, "Ptr", info, "UInt", 0)
+    DllCall("DeleteObject", "Ptr", bitmap), DllCall("DeleteDC", "Ptr", copy), DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    if (!copied || lines != h)
+        throw Error("test setup: the screen cannot be read")
+    Loop w * h
+        colors.Push(NumGet(bits, (A_Index - 1) * 4, "UInt") & 0xFFFFFF)
+    return colors
+}
+T_Contrast(a, b) {
+    ; From 1, the same, to 21, black on white: the ratio that WCAG 2 goes by. It wants 4.5 for text.
+    part(value) => (value /= 255, value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+    light(color) => 0.2126 * part(color >> 16) + 0.7152 * part(color >> 8 & 0xFF) + 0.0722 * part(color & 0xFF) + 0.05
+    return Max(light(a), light(b)) / Min(light(a), light(b))
+}
+T_LooksAtCheckbox(ctrl, theme) {
+    ; What the person sees of it. By contrast, not by color: Windows smooths letters.
+    static ENOUGH := 20         ; pixels. A label has several hundred
+    what := "'" ctrl.Text "' in the " theme " theme", back := Integer("0x" GetThemePalette(theme).bg), colors := []
+    if (ctrl.Focused)
+        return Check(false, "test setup: " what ": it has the focus, whose rectangle would count as letters")
+    rect := Buffer(16, 0), DllCall("GetWindowRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
+    x := NumGet(rect, 0, "Int"), y := NumGet(rect, 4, "Int"), w := NumGet(rect, 8, "Int") - x, h := NumGet(rect, 12, "Int") - y
+    for place in [0.05, 0.3, 0.5, 0.7, 0.95] {
+        over := DllCall("WindowFromPoint", "Int64", Integer(y + h // 2) << 32 | Integer(x + w * place), "Ptr")
+        if (over != ctrl.Hwnd)
+            return Check(false, what ": something covers it: " over " '" WinGetTitle("ahk_id " over) "'")
+    }
+    onScreen() {
+        wasCritical := Critical(-1), same := 0          ; nothing is drawn between the two, so no half of a drawing is read
+        DllCall("dwmapi\DwmFlush")
+        colors := T_Pixels(x, y, w, h)
+        Critical(wasCritical)
+        for color in colors
+            same += (color == back)
+        return same * 3 > colors.Length
+    }
+    if (!T_Wait(onScreen, what ": it is not drawn on the background of that theme"))
+        return
+    box := 0, label := 0, clear := 0, best := 1
+    for i, color in colors {
+        ratio := T_Contrast(color, back)
+        if (Mod(i - 1, w) < h) {        ; the box and the gap behind it are about as wide as the line is high
+            box += (ratio >= 2)
+            continue
+        }
+        label += (ratio >= 1.1), clear += (ratio >= 4.5), best := Max(best, ratio)
+    }
+    Check(box >= ENOUGH, what ": no box is drawn, " box " pixels")
+    if (label < ENOUGH)
+        return Check(false, what ": no label is drawn, " label " pixels")
+    Check(clear >= ENOUGH, what ": the label cannot be read: contrast " Round(best, 1) " to its background, 4.5 is wanted (" clear " of " label " pixels have it)")
+}
+Test_AboutLabelsCanBeReadInBothThemes() {
+    global themeState
+    was := themeState, themeState := "dark"
+    ApplyAppDarkMode(themeState), ShowAbout()
+    try {
+        aboutControlRefs["okButton"].Focus()            ; no focus rectangle among the pixels
+        for theme in ["dark", "light", "dark"] {        ; the second and the third while the window is open
+            if (A_Index > 1)
+                ToggleTheme()
+            Eq(themeState, theme, "test setup: theme")
+            for ctrl in [aboutRunOnLoginCb, aboutRunAsAdminCb]
+                T_LooksAtCheckbox(ctrl, theme)
+        }
+    } finally {
+        CloseAbout()
+        themeState := was, ApplyAppDarkMode(themeState)
     }
 }
 Test_ThemeSwitchReachesEveryOpenDialog() {
