@@ -1995,7 +1995,7 @@ HideAndStash(hwnd) {
     UpdateGroupTooltip(procName)
 }
 
-GiveFrontAway(hwnd) {
+GiveFrontAway(hwnd, desktop := DllCall("GetShellWindow", "Ptr")) {
     ; Windows leaves a hidden window in front, and the keyboard with it: what the user types would
     ; go to a program nobody sees. The next window gets the front, as after a normal minimize, or
     ; the desktop when there is none or it does not take it.
@@ -2004,14 +2004,15 @@ GiveFrontAway(hwnd) {
     asked := ""
     ; WinActivate does not get the front away from a program that froze a moment ago.
     AskWindow(hwnd, 0, 0, 200, &late)           ; WM_NULL
-    for target in [NextWindow(hwnd), DllCall("GetShellWindow", "Ptr")] {
+    for target in [NextWindow(hwnd), desktop] {
         if (!target || !InFrontButHidden(hwnd))
             continue
         asked .= (asked == "" ? "" : ", then ") . (A_Index = 1 ? "the next window hwnd=" : "the desktop hwnd=") . target
-        ; For a frozen desktop WinActivate would wait without an end, or do nothing. NextWindow() has
-        ; asked the other one already.
+        ; For a frozen desktop WinActivate would wait without an end, or do nothing. One that is only
+        ; slow needs it: after a middle click Windows refuses a plain SetForegroundWindow. NextWindow()
+        ; has asked the other one already.
         if (A_Index = 2 && !late)
-            late := AskWindow(target, 0, 0, 200) == ""      ; WM_NULL
+            late := NotResponding(target)
         if (late)
             DllCall("SetForegroundWindow", "Ptr", target)
         else
@@ -2042,10 +2043,11 @@ NextWindow(hwnd) {
         next := windows[Mod(place + A_Index - 1, windows.Length) + 1]
         cloaked := 0, cls := ""
         ; Not to work in: a menu or a tooltip in a window of its own, as Explorer has them (this class),
-        ; and a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE).
+        ; a window that does not want the front, such as an on-screen keyboard (WS_EX_NOACTIVATE), and a
+        ; disabled one: a dialog of its program has locked it, and only the dialog takes keys.
         try cls := WinGetClass("ahk_id " next)
         if (next = hwnd || HideRequestRefusal(next) != "" || DllCall("IsIconic", "Ptr", next)
-            || cls == "Xaml_WindowedPopupClass"
+            || cls == "Xaml_WindowedPopupClass" || !DllCall("IsWindowEnabled", "Ptr", next)
             || DllCall("GetWindowLongW", "Ptr", next, "Int", GWL_EXSTYLE, "UInt") & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
             continue
         DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", next, "UInt", DWMWA_CLOAKED, "UInt*", &cloaked, "UInt", 4)
