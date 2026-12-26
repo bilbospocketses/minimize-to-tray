@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.39] - 2026-12-26
+
 ### Fixed
 - **After a hide, the window right behind the hidden one comes to the front**, also when another window is always on top. That other window got the front, and what you typed went there.
 
