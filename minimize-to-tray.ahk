@@ -611,11 +611,15 @@ FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, t
     ; copy take it over, nothing starts at login: the switch shows that, and the person is told.
     ; isClick: a click on Run as Administrator has started this copy (RelaunchElevated). Then it also takes this person's
     ; task over from another copy that is still there. After a refusal that copy keeps it, and the person is told.
+    ; Another person's task is left alone, whatever it starts.
     global runOnLoginState, runAsAdminState
     if (!compiled || !IsRunOnLoginEnabled())
         return
+    task := there()
+    if (task && !IsPersonsTask(task))
+        return
     elevated := runAsAdminState && isAdmin
-    isOther := isClick && elevated && (task := there()) && task.program != "" && task.program != A_ScriptFullPath && IsPersonsTask(task)
+    isOther := isClick && elevated && task && task.program != "" && task.program != A_ScriptFullPath
     if (!(isOther || LoginTaskNeedsUpdate(elevated, there)) || make(runAsAdminState))
         return
     if (LoginTaskIsDead(there())) {
@@ -661,7 +665,8 @@ NotifyPerson(text) {
     TrayTip(text, "minimize-to-tray", "Icon!")
 }
 
-OneLine(text) => Trim(RegExReplace(text, "\R+", " "))
+; For the logs alone: the account's name goes before the breaks, or a break behind the folder would look like a longer name.
+OneLine(text) => Trim(RegExReplace(WithoutAccountName(text), "\R+", " "))
 
 ToggleRunOnLoginFromMenu(*) {
     SetRunOnLogin(!IsRunOnLoginEnabled())
@@ -691,14 +696,15 @@ ReadRegistryRunAsAdmin() {
     }
 }
 
-SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, elevated := A_IsAdmin) {
+SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, there := LoginTaskThere, elevated := A_IsAdmin) {
     ; changeTask: whether the login task follows the setting. It never does when a process with normal rights turns the
     ; setting on: the elevated copy that comes next raises the task, or takes it over, at its start (FollowLoginTask).
+    ; Another person's task, which only an elevated copy sees, is left alone.
     global runAsAdminState, APP_REG_KEY, APP_RUNAS_REG_VALUE
     runAsAdminState := enabled ? 1 : 0
     if (compiled) {
         try RegWrite(runAsAdminState, "REG_DWORD", APP_REG_KEY, APP_RUNAS_REG_VALUE)
-        if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && !make(runAsAdminState))
+        if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && (!(task := there()) || IsPersonsTask(task)) && !make(runAsAdminState))
             NotifyTaskFailed()
     }
     UpdateRunAsAdminUI()
@@ -1532,7 +1538,7 @@ ParseHelperResult(raw) {
 OnUpdateChecked(result) {
     global UpdateAvailable, UpdateVersion, UpdateNotes
     if (result.status != "ok" && result.status != "none")
-        DiagLog("UPDATE-CHECK failed: " (result.text != "" ? RegExReplace(result.text, "\R+", " ") : "no answer from the helper"))
+        DiagLog("UPDATE-CHECK failed: " (result.text != "" ? OneLine(result.text) : "no answer from the helper"))
     if (UpdateAvailable || result.status != "ok" || result.version == "" || result.version = APP_VERSION)
         return
     UpdateAvailable := true

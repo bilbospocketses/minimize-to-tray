@@ -85,6 +85,7 @@ T_RunAll() {
         Test_FailedStartWithNormalRightsIsTold,
         Test_OnlyANoToWindowsQuestionIsSilent,
         Test_TurnedOnWithNormalRightsLeavesTheLoginTask,
+        Test_SettingLeavesTheTaskOfAnotherAccount,
         Test_FailedRestartAsAdministratorLeavesTheLoginTask,
         Test_TurnedOnTakesOverTheTaskOfAnotherCopy,
         Test_OnlyAClickPassesTheWordForTheLoginTask,
@@ -94,6 +95,7 @@ T_RunAll() {
         Test_TimesInTheLogsIgnoreTheUsersCalendar,
         Test_LogDoesNotNameTheAccount,
         Test_RescueLogDoesNotNameTheAccount,
+        Test_LineBreakBehindTheFolderHidesTheNameToo,
         Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
@@ -1660,8 +1662,8 @@ Test_OnlyANoToWindowsQuestionIsSilent() {
     }
 }
 Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
-    ; The elevated copy that comes next raises the task. The rights and what Windows says to a change are played; the setting
-    ; goes to a registry key of the tests.
+    ; The elevated copy that comes next raises the task. The rights and what Windows says to a change are played, and that it
+    ; names no task; the setting goes to a registry key of the tests.
     global APP_REG_KEY, runOnLoginState, runAsAdminState
     appKey := APP_REG_KEY, asked := 0
     APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
@@ -1670,7 +1672,7 @@ Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
             , ["elevated, on", true, 1, "1 1 " T_RefusedText()], ["elevated, off", true, 0, "1 0 " T_RefusedText()]] {
             elevated := row[2], enabled := row[3]
             asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
-            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Refuses, elevated))
+            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Refuses, (*) => 0, elevated))
             Eq(asked " " runAsAdminState " " T_Told(said), row[4], "changes tried, setting and text, " row[1])
             Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), enabled, "setting in the registry, " row[1])
         }
@@ -1683,6 +1685,32 @@ Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
     Refuses(*) {
         asked++
         return false
+    }
+}
+Test_SettingLeavesTheTaskOfAnotherAccount() {
+    ; Run as Administrator is switched in an elevated copy, which sees the tasks of every account. The tasks, the rights and
+    ; the change are played; the setting goes to a registry key of the tests.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["another account's task, on", "S-1-5-21-1-2-3-1002", 1, "0 1 "], ["another account's task, off", "S-1-5-21-1-2-3-1002", 0, "0 0 "]
+            , ["this account's task, on", UserSid(), 1, "1 1 "], ["this account's task, off", UserSid(), 0, "1 0 "]] {
+            task := { account: row[2], program: A_ScriptFullPath }, enabled := row[3]
+            asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
+            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Accepts, (*) => task, true))
+            Eq(asked " " runAsAdminState " " T_Told(said), row[4], "changes made, setting and text, " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), enabled, "setting in the registry, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Accepts(*) {
+        asked++
+        return true
     }
 }
 Test_FailedRestartAsAdministratorLeavesTheLoginTask() {
@@ -1715,16 +1743,18 @@ Test_FailedRestartAsAdministratorLeavesTheLoginTask() {
     }
 }
 Test_TurnedOnTakesOverTheTaskOfAnotherCopy() {
-    ; The start of the elevated copy after a click on "on". The tasks are real ones of this account; the rights, what Windows
-    ; says to the change, and another account's task, are played.
+    ; The start of the elevated copy after a click on "on", and without one. The tasks are real ones of this account; the
+    ; rights, what Windows says to the change, and another account's tasks, are played.
     global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb
     appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe", made := "", accepts := false
     theirs := (*) => { account: "S-1-5-21-1-2-3-1002", program: A_AhkPath }
+    theirsForThisCopy := (*) => { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }
     SCHED_TASK_NAME := "minimize-to-tray-test"
     try {
         for row in [["after the click", A_AhkPath, LoginTaskThere, true, true, true, "1 1 1 0 "]
             , ["without a click", A_AhkPath, LoginTaskThere, false, true, true, " 1 1 0 "]
             , ["after the click, another account's", A_AhkPath, theirs, true, true, true, " 1 1 0 "]
+            , ["without a click, another account's that starts this program", A_AhkPath, theirsForThisCopy, false, true, true, " 1 1 0 "]
             , ["after the click, with normal rights", A_AhkPath, LoginTaskThere, true, false, true, " 1 1 0 "]
             , ["after the click, refused", A_AhkPath, LoginTaskThere, true, true, false, "1 1 1 1 " T_RefusedText()]
             , ["after the click, refused, its program is gone", gone, LoginTaskThere, true, true, false, "1 0 0 1 " T_GoneText()]] {
@@ -1876,6 +1906,19 @@ Test_RescueLogDoesNotNameTheAccount() {
     }
 
     Logged(line) => RTrim(SubStr(T_RescueLog(() => LogRescue(line)), 22), "`n")     ; without the time and the space behind it
+}
+Test_LineBreakBehindTheFolderHidesTheNameToo() {
+    ; The log has a text of several lines in one. The space that a break becomes is not one in the name of the folder.
+    profile := EnvGet("USERPROFILE"), text := "Not in C:\Users\Erik.B`r`nSee logs\a"
+    try {
+        EnvSet("USERPROFILE", "C:\Users\Erik.B")
+        said := T_DiagLog(() => DiagLog(OneLine(text)))
+        Check(InStr(said, "  Not in %USERPROFILE% See logs\a`n"), "log of OneLine(): <" said ">")
+        said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: text }))
+        Check(InStr(said, "UPDATE-CHECK failed: Not in %USERPROFILE% See logs\a`n"), "log of a failed update check: <" said ">")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
 }
 Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar() {
     code := T_Source("DumpActiveWindow")
