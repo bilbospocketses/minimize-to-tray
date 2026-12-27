@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **"Run on login" no longer shows as on when it starts a copy that is gone.** When Windows does not let the app repair that, a notification says so and what to do. The same holds when you turn it on and Windows refuses.
-- **With administrator rights, the app leaves the login task of another Windows account alone**, also when that account's copy looks gone.
+- **With administrator rights, the app no longer takes over the login task of another Windows account because that account's copy looks gone.**
 - **When *Run as Administrator* cannot be switched, a notification says so.** The setting went back without a word. A No to Windows' question still brings none.
 - **When a downloaded update cannot be installed, the message has Windows' reason.**
 - **`tray-diag.log` has the reasons** when the login task cannot be changed, when the app cannot restart with other rights, and when an update cannot be downloaded or installed.

@@ -874,11 +874,12 @@ LoginTaskIsDead(task := LoginTaskThere()) {
 LoginTaskNeedsUpdate(elevated, there := LoginTaskThere) {
     ; The login task belongs to the copy of the app it starts. This copy takes it over only when
     ; that program no longer exists (a portable build that was moved or replaced) and the task is this
-    ; person's, and raises its own task to elevated once it runs elevated itself.
+    ; person's, and raises its own task to elevated once it runs elevated itself. A task that names no
+    ; program has to be this person's, too.
     task := there()
     if (task && task.program != "" && task.program != A_ScriptFullPath)
         return LoginTaskIsDead(task)
-    return elevated
+    return elevated && (!task || task.program != "" || IsPersonsTask(task))
 }
 
 IsScheduledTaskPresent() {

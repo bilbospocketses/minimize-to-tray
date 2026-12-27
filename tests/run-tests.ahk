@@ -80,6 +80,7 @@ T_RunAll() {
         Test_LoginTaskOfAGoneCopyIsTold,
         Test_RefusedTurningOnIsTold,
         Test_LoginTaskOfAnotherAccountIsNotDead,
+        Test_LoginTaskWithoutAProgramMustBeThisAccounts,
         Test_ReasonOfARefusedLoginTaskIsLogged,
         Test_FailedStartWithNormalRightsIsTold,
         Test_OnlyANoToWindowsQuestionIsSilent,
@@ -1588,6 +1589,16 @@ Test_LoginTaskOfAnotherAccountIsNotDead() {
     } finally {
         T_DeleteLoginTask()
         SCHED_TASK_NAME := appTask
+    }
+}
+Test_LoginTaskWithoutAProgramMustBeThisAccounts() {
+    ; The tasks are played.
+    other := "S-1-5-21-1-2-3-1002"
+    for row in [["no task", 0, "0 1"], ["this account's task without a program", { account: UserSid(), program: "" }, "0 1"]
+        , ["another account's task without a program", { account: other, program: "" }, "0 0"]
+        , ["another account's task that starts this program", { account: other, program: A_ScriptFullPath }, "0 1"]] {
+        task := row[2]
+        Eq(LoginTaskNeedsUpdate(false, (*) => task) " " LoginTaskNeedsUpdate(true, (*) => task), row[3], "normal and elevated, " row[1])
     }
 }
 Test_ReasonOfARefusedLoginTaskIsLogged() {
