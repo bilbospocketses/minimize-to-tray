@@ -68,7 +68,7 @@ global APP_VERSION      := "1.0.40"      ; embedded version, kept in sync with v
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
 ;@Ahk2Exe-SetVersion %A_PriorLine~U)^.*"(.+)".*$~$1%
 ; Base tray tooltip; SetTrayIconForUpdateState swaps in an "update available" variant.
-global BASE_ICON_TIP := "minimize-to-tray`nWin+Shift+Z or`nMiddle-click title bar`nminimizes focused window to tray"
+global BASE_ICON_TIP := "minimize-to-tray`nWin+Shift+Z sends the window you are using to the tray.`nA middle-click on a title bar sends that window."
 global UpdateAvailable  := false         ; true if updater-helper.exe reports a newer release
 global UpdateVersion    := ""            ; the new version string from the helper
 global UpdateNotes      := ""            ; release notes for UpdateVersion, from updater-helper check
@@ -298,7 +298,7 @@ ReplaceRunningCopy() {
             if (isHook)
                 break 2
             if (MsgBox("The copy of minimize-to-tray that is already running has not closed. If it runs as administrator, "
-                     . "exit it from its tray icon.`n`nKeep waiting?", "minimize-to-tray", "YesNo Icon!") = "No")
+                     . "exit it from its tray icon.`n`nKeep waiting? Yes: wait for it to close. No: close this new copy.", "minimize-to-tray", "YesNo Icon!") = "No")
                 ExitApp
             asked := true, waitingSince := A_TickCount
         }
@@ -1266,11 +1266,11 @@ ShowAbout(*) {
     shortcutY := imgY + imgSize + 24   ; image bottom + 24px breathing gap
     aboutGui.SetFont("s11 Norm c000000", "Segoe UI")
     aboutControlRefs["shortcut"] := aboutGui.Add("Text", Format("x28 y{1} w{2} Center", shortcutY, contentW),
-                 "Win+Shift+Z   |   or   |   Middle-click on a title bar")
+                 "Win+Shift+Z sends the window you are using to the tray.")
 
     aboutGui.SetFont("s10 Italic c606060", "Segoe UI")
     aboutControlRefs["italic"] := aboutGui.Add("Text", Format("x28 y+8 w{1} Center", contentW),
-                 "minimize focused window to tray")
+                 "A middle-click on a title bar sends that window.")
 
     ; ---- Settings checkboxes (centered pair above the URL) ----
     ; AHK Checkbox with `w 440 Center` pins the box to the LEFT of a 440px-wide
@@ -1417,9 +1417,8 @@ UpdateAboutHoverTooltips() {
             "Update available: v" UpdateVersion "`n"
           . "Click to download and install.`n`n"
           . "minimize-to-tray`n"
-          . "Win+Shift+Z or`n"
-          . "Middle-click title bar`n"
-          . "minimizes focused window to tray"
+          . "Win+Shift+Z sends the window you are using to the tray.`n"
+          . "A middle-click on a title bar sends that window."
         )
     } else if (target != "") {
         ToolTip(target)
@@ -2352,7 +2351,7 @@ RegisterTrayGroup(hwnd, procName, exePath) {
     }
     Critical(prevCritical)
     if (!ok)
-        MsgBox("Shell_NotifyIcon(NIM_ADD) failed twice for " procName ". Aborting minimize.",
+        MsgBox("Windows did not add a tray icon for " procName ", so its window does not go to the tray.",
                "minimize-to-tray", "IconX")
     return ok
 }

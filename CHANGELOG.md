@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **When the installation of a downloaded update cannot be started, the message has Windows' reason.**
 - **`tray-diag.log` has the reasons** when the login task cannot be changed, when the app cannot restart with other rights, and when an update cannot be downloaded or installed.
 - The times in the logs and in the diagnostic text no longer follow the calendar chosen in Windows.
+- **Three messages say more plainly what they mean:** the one when Windows adds no tray icon, the question whether to keep waiting for the copy that is already running, and the two sentences about `Win+Shift+Z` and middle-click in the About window and the hover texts.
 
 ## [1.0.40] - 2026-12-27
 
