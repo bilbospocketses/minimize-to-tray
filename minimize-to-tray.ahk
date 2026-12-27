@@ -683,12 +683,14 @@ ReadRegistryRunAsAdmin() {
     }
 }
 
-SetRunAsAdmin(enabled) {
+SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, elevated := A_IsAdmin) {
+    ; changeTask: whether the login task follows the setting. It never does when a process with normal rights turns the
+    ; setting on: the elevated copy that comes next raises the task at its start (FollowLoginTask).
     global runAsAdminState, APP_REG_KEY, APP_RUNAS_REG_VALUE
     runAsAdminState := enabled ? 1 : 0
-    if (A_IsCompiled) {
+    if (compiled) {
         try RegWrite(runAsAdminState, "REG_DWORD", APP_REG_KEY, APP_RUNAS_REG_VALUE)
-        if (IsRunOnLoginEnabled() && !CreateOrUpdateScheduledTask(runAsAdminState))
+        if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && !make(runAsAdminState))
             NotifyTaskFailed()
     }
     UpdateRunAsAdminUI()
@@ -728,7 +730,7 @@ HasArg(name) {
     return false
 }
 
-RelaunchElevated(start := Run) {
+RelaunchElevated(start := Run, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask) {
     global cleanupRestoreOnExit
     cleanupRestoreOnExit := false
     try {
@@ -737,7 +739,7 @@ RelaunchElevated(start := Run) {
     } catch as e {
         code := A_LastError     ; the error of Run() has Windows' text (Extra), but not its number
         cleanupRestoreOnExit := true
-        SetRunAsAdmin(0)
+        SetRunAsAdmin(0, false, compiled, make)     ; turning it on has not changed the login task
         if (code == 1223)       ; a No to Windows' question
             return
         DiagLog("ADMIN could not restart as administrator: error " code ", " OneLine(e.Extra))
@@ -2645,6 +2647,10 @@ DiagLog(msg) {
     }
     ; Local time, by the digits: FormatTime would write it in the calendar chosen in Windows (see IsoUtc).
     stamp := RegExReplace(A_Now, "^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$", "$1-$2-$3 $4:$5:$6")
+    ; People send the log with a report, so it does not say the name of their account: the profile folder is written as
+    ; %USERPROFILE%. A folder whose name only begins the same stays (Alan, Al.PC or "Al Smith" beside Al).
+    if ((profile := EnvGet("USERPROFILE")) != "")
+        msg := RegExReplace(msg, "i)" RegExReplace(profile, "[\\.+*?|^$(){}\[\]]", "\$0") "(?![.'_-]?[\pL\pN]| [^\\/:*?`"<>|]*\\)", "%USERPROFILE%")
     try FileAppend(stamp "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
 }
 

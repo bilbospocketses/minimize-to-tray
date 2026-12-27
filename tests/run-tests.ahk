@@ -84,10 +84,13 @@ T_RunAll() {
         Test_ReasonOfARefusedLoginTaskIsLogged,
         Test_FailedStartWithNormalRightsIsTold,
         Test_OnlyANoToWindowsQuestionIsSilent,
+        Test_TurnedOnWithNormalRightsLeavesTheLoginTask,
+        Test_FailedRestartAsAdministratorLeavesTheLoginTask,
         Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_TimesInTheLogsIgnoreTheUsersCalendar,
+        Test_LogDoesNotNameTheAccount,
         Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
@@ -1653,6 +1656,61 @@ Test_OnlyANoToWindowsQuestionIsSilent() {
         throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
     }
 }
+Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
+    ; The elevated copy that comes next raises the task. The rights and what Windows says to a change are played; the setting
+    ; goes to a registry key of the tests.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["normal, on", false, 1, "0 1 "], ["normal, off", false, 0, "1 0 " T_RefusedText()]
+            , ["elevated, on", true, 1, "1 1 " T_RefusedText()], ["elevated, off", true, 0, "1 0 " T_RefusedText()]] {
+            elevated := row[2], enabled := row[3]
+            asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
+            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Refuses, elevated))
+            Eq(asked " " runAsAdminState " " T_Told(said), row[4], "changes tried, setting and text, " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), enabled, "setting in the registry, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Refuses(*) {
+        asked++
+        return false
+    }
+}
+Test_FailedRestartAsAdministratorLeavesTheLoginTask() {
+    ; As the row above. The click on "on" has not changed the task, so the way back does not either.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0, code := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    text := "Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again."
+    try {
+        for row in [["a No", 1223, "0 0 0 "], ["a refusal", 5, "0 0 1 " text]] {
+            code := row[2], asked := 0, runOnLoginState := 1, runAsAdminState := 1
+            said := T_DiagLog(() => RelaunchElevated(Fails, true, Refuses))
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(asked " " runAsAdminState " " times " " T_Told(said), row[3], "changes tried, setting, notifications and text after " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), 0, "setting in the registry after " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Refuses(*) {
+        asked++
+        return false
+    }
+    Fails(*) {
+        A_LastError := code
+        throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
 Test_LoginTaskNamesTheAccountOfTheUser() {
     out := T_SANDBOX "\whoami.txt"
     T_RunToEnd(A_ComSpec ' /c whoami.exe /user /fo csv /nh > "' out '"', "Hide")
@@ -1715,6 +1773,31 @@ Test_TimesInTheLogsIgnoreTheUsersCalendar() {
         Check(code != "", "test setup: no function " name)
         Check(!InStr(code, "FormatTime(A_Now"), "the time is written with FormatTime() in " name "()")
     }
+}
+Test_LogDoesNotNameTheAccount() {
+    ; People send the log with a report. The folders are played: their names have what a regular expression would take for
+    ; signs of its own (\E and a dot), and letters that are not in ASCII.
+    profile := EnvGet("USERPROFILE"), folder := "C:\Users\Erik.B", jose := "C:\Users\Jos" Chr(0xE9)
+    try {
+        for row in [[folder, "in " folder, "in %USERPROFILE%"]
+            , [folder, '"' folder '\AppData\Local\a.exe" is not there', '"%USERPROFILE%\AppData\Local\a.exe" is not there']
+            , [folder, "Access to '" folder "' is denied, not to " folder ".", "Access to '%USERPROFILE%' is denied, not to %USERPROFILE%."]
+            , [folder, folder " is not there", "%USERPROFILE% is not there"]
+            , [folder, "c:\users\ERIK.b\a and " folder "\b", "%USERPROFILE%\a and %USERPROFILE%\b"]
+            , [jose, "C:\USERS\JOS" Chr(0xC9) "\a", "%USERPROFILE%\a"]] {
+            EnvSet("USERPROFILE", row[1])
+            Eq(Logged(row[2]), row[3], "log of <" row[2] ">")
+        }
+        EnvSet("USERPROFILE", folder)
+        for other in ["C:\Users\Erik.Bo", "C:\Users\Erik.B2", "C:\Users\Erik.B.PC", "C:\Users\Erik.B-2", "C:\Users\Erik.B Smith", folder Chr(0xE9), "C:\Users\ErikxB"]
+            Eq(Logged(other "\a"), other "\a", "log of another folder, <" other ">")
+        EnvSet("USERPROFILE", "")
+        Eq(Logged(folder "\a"), folder "\a", "log without the variable")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
+
+    Logged(line) => RTrim(SubStr(T_DiagLog(() => DiagLog(line)), 22), "`n")     ; without the time and the two spaces behind it
 }
 Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar() {
     code := T_Source("DumpActiveWindow")
@@ -2442,6 +2525,7 @@ Test_InstallingGetsAnAnswerFile() {
     ; A copy of AutoHotkey in the place of updater-helper.exe runs the script "apply", which writes down the words behind it.
     out := T_SANDBOX "\words.txt", answerFile := APP_DATA_DIR "\update-apply.txt"
     FileCopy(A_AhkPath, A_ScriptDir "\updater-helper.exe", true)
+    try FileDelete(A_ScriptDir "\apply")
     FileAppend('#NoTrayIcon`nwords := ""`nfor word in A_Args`n    words .= word "|"`nFileAppend(words, "' out '.tmp", "UTF-8")`nFileMove("' out '.tmp", "' out '")`n', A_ScriptDir "\apply", "UTF-8")
     try FileDelete(answerFile)
     FileAppend("error`n`nof an older try", answerFile, "UTF-8")
