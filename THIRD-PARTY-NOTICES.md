@@ -615,6 +615,7 @@ freely, subject to the following restrictions:
 For cvt 0.1.2, fs_at 0.2.1, pretty-bytes-rust 0.3.0, ring 0.17.14, self_cell 1.3.0, zopfli 0.8.3.
 
 ```text
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 

@@ -181,9 +181,11 @@ $shipped = [ordered]@{ AutoHotkey = $AhkVersion.TrimStart('v'); Velopack = '' }
 foreach ($name in $programs.Keys) { if ($name -like '*Update.exe') { $shipped['Velopack'] = Get-ProductVersion $programs[$name] } }
 foreach ($part in $shipped.Keys) {
     $says = Get-PageVersion $part
-    if (-not $shipped[$part]) { $faults.Add("The shipped version of $part was not found, so there is nothing to compare.") }
-    elseif ($says -cne $shipped[$part]) { $faults.Add("THIRD-PARTY-NOTICES.md names $part '$says', shipped is $($shipped[$part]).") }
+    if (-not $shipped[$part]) { $faults.Add("The shipped version of $part was not found, so there is nothing to compare."); continue }
+    if ($says -cne $shipped[$part]) { $faults.Add("THIRD-PARTY-NOTICES.md names $part '$says', shipped is $($shipped[$part]).") }
+    if (-not $page.Contains("**$part $($shipped[$part])**")) { $faults.Add("THIRD-PARTY-NOTICES.md does not say `"$part $($shipped[$part])`" in its summary.") }
 }
+if (-not $page.Contains($source)) { $faults.Add("THIRD-PARTY-NOTICES.md does not name the source $source.") }
 foreach ($kind in $velopackIn.Keys) {
     $says = Get-PageVersion 'Velopack'
     if (-not $velopackIn[$kind]) { $faults.Add("The update helper in the $kind does not say which version of Velopack is in it.") }
