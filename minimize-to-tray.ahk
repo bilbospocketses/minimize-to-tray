@@ -663,11 +663,12 @@ UpdateRunOnLoginUI() {
 NotifyTaskFailed(isDead := false, isAdmin := A_IsAdmin) {
     ; isDead: the task that stays starts a program that is gone. Run as Administrator then takes it over at the start.
     ; Where that is on and the app still has normal rights, Windows' question got no Yes. It comes again at the next start.
+    ; Windows 11 shows four lines of about 37 characters and cuts the rest: what to do has to stand within them.
     isOn := IsRunAsAdminEnabled()
     if (isDead)
-        NotifyPerson("Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
-              . (isAdmin ? "" : isOn ? "`nTo repair it, start minimize-to-tray again and answer Yes to Windows' question."
-              : "`nTo repair it, turn on Run as Administrator. You can turn that off again afterwards."))
+        NotifyPerson(isAdmin ? "Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
+              : isOn ? "Run on login starts a copy that is gone. To repair it, start minimize-to-tray again and answer Yes to Windows' question."
+              : "Run on login starts a copy that is gone. To repair it, turn on Run as Administrator. You can turn that off again afterwards.")
     else
         NotifyPerson("Windows did not allow the Run on login task to be changed."
               . (isAdmin ? "" : isOn ? "`nStart minimize-to-tray again, answer Yes to Windows' question, and change it then."
