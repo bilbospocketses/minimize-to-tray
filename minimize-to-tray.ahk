@@ -3496,18 +3496,19 @@ OnCheckboxDrawn(wParam, lParam, msg, hwnd) {
         return CDRF_NOTIFYPOSTPAINT             ; tell me when it is drawn
     if (stage != CDDS_POSTPAINT || !(theme := DllCall("uxtheme\GetWindowTheme", "Ptr", ctrl.Hwnd, "Ptr")))
         return
-    hdc := NumGet(lParam, 32, "Ptr"), rect := Buffer(16, 0), box := Buffer(8, 0)
+    hdc := NumGet(lParam, 32, "Ptr"), rect := Buffer(16, 0), box := Buffer(8, 0), zero := Buffer(8, 0)
     if (DllCall("uxtheme\GetThemePartSize", "Ptr", theme, "Ptr", hdc, "Int", BP_CHECKBOX, "Int", CBS_UNCHECKEDNORMAL, "Ptr", 0, "Int", TS_DRAW, "Ptr", box))
         return
     color := Integer("0x" GetThemePalette(themeState).checkbox)
     saved := DllCall("SaveDC", "Ptr", hdc)
     DllCall("SelectObject", "Ptr", hdc, "Ptr", DllCall("SendMessageW", "Ptr", ctrl.Hwnd, "UInt", WM_GETFONT, "Ptr", 0, "Ptr", 0, "Ptr"))
-    DllCall("GetCharWidth32W", "Ptr", hdc, "UInt", Ord("0"), "UInt", Ord("0"), "Int*", &digit := 0)
-    DllCall("GetClientRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
-    NumPut("Int", NumGet(box, "Int") + digit // 2, rect)        ; Windows leaves half a "0" between the box and the label
-    DllCall("SetBkMode", "Ptr", hdc, "Int", 1)                  ; TRANSPARENT
-    DllCall("SetTextColor", "Ptr", hdc, "UInt", (color & 0xFF) << 16 | color & 0xFF00 | color >> 16)       ; 0xBBGGRR
-    DllCall("DrawTextW", "Ptr", hdc, "Str", ctrl.Text, "Int", -1, "Ptr", rect, "UInt", 0x24)                ; DT_SINGLELINE | DT_VCENTER
+    if (DllCall("GetTextExtentPoint32W", "Ptr", hdc, "Str", "0", "Int", 1, "Ptr", zero)) {
+        DllCall("GetClientRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
+        NumPut("Int", NumGet(box, "Int") + NumGet(zero, "Int") // 2, rect)      ; Windows leaves half a "0" between the box and the label
+        DllCall("SetBkMode", "Ptr", hdc, "Int", 1)              ; TRANSPARENT
+        DllCall("SetTextColor", "Ptr", hdc, "UInt", (color & 0xFF) << 16 | color & 0xFF00 | color >> 16)   ; 0xBBGGRR
+        DllCall("DrawTextW", "Ptr", hdc, "Str", ctrl.Text, "Int", -1, "Ptr", rect, "UInt", 0x24)            ; DT_SINGLELINE | DT_VCENTER
+    }
     DllCall("RestoreDC", "Ptr", hdc, "Int", saved)
 }
 
