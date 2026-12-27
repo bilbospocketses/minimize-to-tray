@@ -53,6 +53,8 @@ schtasks /Delete /TN minimize-to-tray /F
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LocalAppData\bilbospocketses\minimize-to-tray", 'HKCU:\Software\bilbospocketses\minimize-to-tray', "$env:TEMP\minimize-to-tray-app.png", "$env:TEMP\minimize-to-tray-app-update.ico"
 ```
 
+Velopack, which installs and updates the app, also leaves its logs in `%LocalAppData%\velopack`. Other apps can use that folder too, so the command above leaves it alone.
+
 ## Usage
 
 Two ways to minimize the current window to the system tray:
