@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.40] - 2026-12-27
+
 ### Added
 - **The installer, the portable zip and each update carry the license texts** of the app and of the parts by others inside it. `THIRD-PARTY-NOTICES.md` names each part, its version, its license and where its source is. The source of the bundled AutoHotkey lies beside the downloads of the release.
 - **The README says how to remove the app**, what can stay behind and how to clear it.

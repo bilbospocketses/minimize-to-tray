@@ -39,7 +39,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.39',
+    [string]$Version = '1.0.40',
     [switch]$SkipHelper
 )
 
