@@ -579,13 +579,13 @@ ReadWindowsAppsTheme() {
     }
 }
 
-SetRunOnLogin(enabled, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask) {
+SetRunOnLogin(enabled, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, remove := DeleteScheduledTask) {
     global runOnLoginState
     runOnLoginState := enabled ? 1 : 0
     if (compiled) {
         refused := enabled && !make(IsRunAsAdminEnabled())
         if (!enabled)
-            DeleteScheduledTask(compiled)
+            remove(compiled)
         ; Show what Windows actually has, not what was asked for: a task made while running
         ; as administrator cannot be removed by a normal instance, for example. After a refusal
         ; the task that is there starts another copy, or nothing any more.
@@ -618,9 +618,9 @@ FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, t
     if (LoginTaskIsDead(there())) {
         runOnLoginState := 0
         UpdateRunOnLoginUI()
-        NotifyTaskFailed(true)
+        NotifyTaskFailed(true, isAdmin)
     } else if (isOther) {
-        NotifyTaskFailed()
+        NotifyTaskFailed(false, isAdmin)
     }
 }
 
@@ -660,14 +660,18 @@ UpdateRunOnLoginUI() {
     }
 }
 
-NotifyTaskFailed(isDead := false) {
+NotifyTaskFailed(isDead := false, isAdmin := A_IsAdmin) {
     ; isDead: the task that stays starts a program that is gone. Run as Administrator then takes it over at the start.
+    ; Where that is on and the app still has normal rights, Windows' question got no Yes. It comes again at the next start.
+    isOn := IsRunAsAdminEnabled()
     if (isDead)
         NotifyPerson("Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
-              . (A_IsAdmin ? "" : "`nTo repair it, turn on Run as Administrator. You can turn that off again afterwards."))
+              . (isAdmin ? "" : isOn ? "`nTo repair it, start minimize-to-tray again and answer Yes to Windows' question."
+              : "`nTo repair it, turn on Run as Administrator. You can turn that off again afterwards."))
     else
         NotifyPerson("Windows did not allow the Run on login task to be changed."
-              . (A_IsAdmin ? "" : "`nTurn on Run as Administrator, change it, then turn that off again."))
+              . (isAdmin ? "" : isOn ? "`nStart minimize-to-tray again, answer Yes to Windows' question, and change it then."
+              : "`nTurn on Run as Administrator, change it, then turn that off again."))
 }
 
 NotifyPerson(text) {
@@ -716,7 +720,7 @@ SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := Cre
     if (compiled) {
         try RegWrite(runAsAdminState, "REG_DWORD", APP_REG_KEY, APP_RUNAS_REG_VALUE)
         if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && !IsOthersTask(there()) && !make(runAsAdminState))
-            NotifyTaskFailed()
+            NotifyTaskFailed(false, elevated)
     }
     UpdateRunAsAdminUI()
 }
@@ -1320,7 +1324,7 @@ ShowAbout(*) {
     SetTimer(CheckForUpdateAsync, -1)
 }
 
-ApplyAboutAndClose() {
+ApplyAboutAndClose(setLogin := SetRunOnLogin, setAdmin := SetRunAsAdmin) {
     global aboutRunOnLoginCb, aboutRunAsAdminCb
     pendingLogin := (aboutRunOnLoginCb && IsObject(aboutRunOnLoginCb)) ? aboutRunOnLoginCb.Value : IsRunOnLoginEnabled()
     pendingAdmin := (aboutRunAsAdminCb && IsObject(aboutRunAsAdminCb)) ? aboutRunAsAdminCb.Value : IsRunAsAdminEnabled()
@@ -1328,9 +1332,13 @@ ApplyAboutAndClose() {
     loginChanged := (pendingLogin != IsRunOnLoginEnabled())
     adminChanged := (pendingAdmin != IsRunAsAdminEnabled())
     if (loginChanged)
-        SetRunOnLogin(pendingLogin)
+        setLogin(pendingLogin)
+    ; After a refused "off" stop here: a restart as administrator would renew the task that the person wants to be gone.
+    ; After a refused "on" go on: that restart is the repair (FollowLoginTask).
+    if (!pendingLogin && IsRunOnLoginEnabled())
+        return
     if (adminChanged)
-        SetRunAsAdmin(pendingAdmin)
+        setAdmin(pendingAdmin)
     if (adminChanged) {
         if (pendingAdmin && !A_IsAdmin)
             RelaunchElevated()

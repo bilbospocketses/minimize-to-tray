@@ -78,6 +78,8 @@ T_RunAll() {
         Test_RecordsAreSavedAfterTheFolderIsDeleted,
         Test_LoginTaskOfAnotherCopyIsLeftAlone,
         Test_LoginTaskOfAGoneCopyIsTold,
+        Test_RefusalSaysWhatToDo,
+        Test_RefusedOffInAboutLeavesTheOtherSetting,
         Test_RefusedTurningOnIsTold,
         Test_LoginTaskOfAnotherAccountIsNotDead,
         Test_LoginTaskWithoutAProgramMustBeThisAccounts,
@@ -1529,8 +1531,10 @@ Test_LoginTaskOfAnotherCopyIsLeftAlone() {
         SCHED_TASK_NAME := appTask
     }
 }
-T_GoneText() => "Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change." (A_IsAdmin ? "" : " To repair it, turn on Run as Administrator. You can turn that off again afterwards.")
-T_RefusedText() => "Windows did not allow the Run on login task to be changed." (A_IsAdmin ? "" : " Turn on Run as Administrator, change it, then turn that off again.")
+T_GoneText(isAdmin := A_IsAdmin, isOn := false) => "Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
+    . (isAdmin ? "" : isOn ? " To repair it, start minimize-to-tray again and answer Yes to Windows' question." : " To repair it, turn on Run as Administrator. You can turn that off again afterwards.")
+T_RefusedText(isAdmin := A_IsAdmin, isOn := false) => "Windows did not allow the Run on login task to be changed."
+    . (isAdmin ? "" : isOn ? " Start minimize-to-tray again, answer Yes to Windows' question, and change it then." : " Turn on Run as Administrator, change it, then turn that off again.")
 T_Told(log) => RegExMatch(log, "TOLD ([^`n]*)", &found) ? found[1] : ""        ; a notification cannot be seen from here; the log has its text
 T_DeleteLoginTask() {
     svc := ComObject("Schedule.Service")
@@ -1539,9 +1543,9 @@ T_DeleteLoginTask() {
 }
 Test_LoginTaskOfAGoneCopyIsTold() {
     ; The step at the start. The tasks are real ones of this account; what Windows says to the change, and another account's task, are played.
-    global SCHED_TASK_NAME, runOnLoginState, aboutRunOnLoginCb
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb
     appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe", asked := 0, accepts := false
-    SCHED_TASK_NAME := "minimize-to-tray-test"
+    SCHED_TASK_NAME := "minimize-to-tray-test", runAsAdminState := 0
     try {
         for row in [["refused", gone, false, LoginTaskThere, "1 0 0 " T_GoneText()], ["taken over", gone, true, LoginTaskThere, "1 1 1 "]
             , ["another copy, which is there", A_AhkPath, false, LoginTaskThere, "0 1 1 "]
@@ -1556,17 +1560,79 @@ Test_LoginTaskOfAGoneCopyIsTold() {
         SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, runOnLoginState := 0
         UpdateRunOnLoginUI()
     }
+    ; The start itself cannot be played with a task, so look in the source that it takes this step, and once the log is there.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(RegExMatch(code, "\n    DiagInit\(\)\n    FollowLoginTask\(\)[ \t]*(;|\n)"), "the start does not call FollowLoginTask() right behind DiagInit()")
 
     Make(elevated) {
         asked++
         return accepts
     }
 }
+Test_RefusalSaysWhatToDo() {
+    ; With Run as Administrator on and normal rights, Windows' question was not answered with Yes. The rights are played.
+    global runAsAdminState
+    try {
+        for turnedOn in [0, 1] {
+            for isAdmin in [0, 1] {
+                for isDead in [0, 1] {
+                    dead := isDead, rights := isAdmin
+                    runAsAdminState := turnedOn
+                    text := dead ? T_GoneText(rights, turnedOn) : T_RefusedText(rights, turnedOn)
+                    Eq(T_Told(T_DiagLog(() => NotifyTaskFailed(dead, rights))), text, "text, setting " turnedOn ", administrator rights " rights ", program gone " dead)
+                    Check(StrLen(text) <= 255, "longer than a notification can show: " text)
+                }
+            }
+        }
+    } finally {
+        runAsAdminState := 0
+    }
+}
+Test_RefusedOffInAboutLeavesTheOtherSetting() {
+    ; Both switches of the About window at once. What Windows says to the change is played, the task that is there is a real one.
+    ; The second switch is played, too: it stops the function there, so nothing here can restart the suite.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb, aboutRunAsAdminCb
+    appTask := SCHED_TASK_NAME, switched := ""
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for row in [["off refused, administrator on", A_ScriptFullPath, 1, 0, " 1 0 1 " T_RefusedText()]
+            , ["off refused, administrator off", A_ScriptFullPath, 1, 1, " 1 1 1 " T_RefusedText(, true)]
+            , ["on refused, administrator on", T_SANDBOX "\gone.exe", 0, 0, "1 0 0 1 " T_GoneText()]] {
+            T_LoginTask(row[2])
+            switched := "", runOnLoginState := row[3], runAsAdminState := row[4]
+            aboutRunOnLoginCb := { Value: 1 - row[3] }, aboutRunAsAdminCb := { Value: 1 - row[4] }
+            said := T_DiagLog(PressOK)
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(switched " " runOnLoginState " " runAsAdminState " " times " " T_Told(said), row[5], "second switch, both settings, notifications and text, " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, aboutRunAsAdminCb := 0, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunOnLoginUI()
+        UpdateRunAsAdminUI()
+    }
+    ; What comes behind the second switch ends the program, so look for it in the source.
+    Check(InStr(T_Source("ApplyAboutAndClose"), "`n        setAdmin(pendingAdmin)`n    if (adminChanged) {`n        if (pendingAdmin && !A_IsAdmin)`n            RelaunchElevated()`n")
+        , "no restart as administrator right behind the second switch")
+
+    PressOK() {
+        try ApplyAboutAndClose(Login, Admin)
+        catch as e {
+            if (e.Message != "second switch")
+                throw e
+        }
+    }
+    Login(enabled) => SetRunOnLogin(enabled, true, (*) => false, (*) => 0)      ; Windows refuses to make and to delete the task
+    Admin(enabled) {
+        switched := enabled
+        throw Error("second switch")
+    }
+}
 Test_RefusedTurningOnIsTold() {
     ; A click on "on". What Windows says to the change is played, the task that is there then is a real one.
-    global SCHED_TASK_NAME, runOnLoginState
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState
     appTask := SCHED_TASK_NAME, accepts := false
-    SCHED_TASK_NAME := "minimize-to-tray-test"
+    SCHED_TASK_NAME := "minimize-to-tray-test", runAsAdminState := 0
     try {
         for row in [["a program that is gone", T_SANDBOX "\gone.exe", false, "0 " T_GoneText()], ["another copy, which is there", A_AhkPath, false, "1 " T_RefusedText()]
             , ["nothing, for there is no task", "", false, "0 " T_RefusedText()], ["this copy, without a refusal", A_ScriptFullPath, true, "1 "]] {
@@ -1670,8 +1736,8 @@ Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
     appKey := APP_REG_KEY, asked := 0
     APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
     try {
-        for row in [["normal, on", false, 1, "0 1 "], ["normal, off", false, 0, "1 0 " T_RefusedText()]
-            , ["elevated, on", true, 1, "1 1 " T_RefusedText()], ["elevated, off", true, 0, "1 0 " T_RefusedText()]] {
+        for row in [["normal, on", false, 1, "0 1 "], ["normal, off", false, 0, "1 0 " T_RefusedText(false)]
+            , ["elevated, on", true, 1, "1 1 " T_RefusedText(true)], ["elevated, off", true, 0, "1 0 " T_RefusedText(true)]] {
             elevated := row[2], enabled := row[3]
             asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
             said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Refuses, (*) => 0, elevated))
@@ -1758,8 +1824,8 @@ Test_TurnedOnTakesOverTheTaskOfAnotherCopy() {
             , ["after the click, another account's", A_AhkPath, theirs, true, true, true, " 1 1 0 "]
             , ["without a click, another account's that starts this program", A_AhkPath, theirsForThisCopy, false, true, true, " 1 1 0 "]
             , ["after the click, with normal rights", A_AhkPath, LoginTaskThere, true, false, true, " 1 1 0 "]
-            , ["after the click, refused", A_AhkPath, LoginTaskThere, true, true, false, "1 1 1 1 " T_RefusedText()]
-            , ["after the click, refused, its program is gone", gone, LoginTaskThere, true, true, false, "1 0 0 1 " T_GoneText()]] {
+            , ["after the click, refused", A_AhkPath, LoginTaskThere, true, true, false, "1 1 1 1 " T_RefusedText(true)]
+            , ["after the click, refused, its program is gone", gone, LoginTaskThere, true, true, false, "1 0 0 1 " T_GoneText(true)]] {
             T_LoginTask(row[2])
             there := row[3], isClick := row[4], isAdmin := row[5], accepts := row[6]
             made := "", runOnLoginState := 1, runAsAdminState := 1, aboutRunOnLoginCb := { Value: 1 }
