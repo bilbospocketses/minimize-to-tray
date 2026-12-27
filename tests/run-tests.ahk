@@ -1687,13 +1687,13 @@ Test_GlobalsHaveTheirFirstValueBeforeTheStart() {
     ; Initialize() can already show a dialog, whose messages reach functions that read the globals. A
     ; line that begins at the left margin stands outside every function.
     call := 0, found := 0
-    for number, line in StrSplit(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`n", "`r") {
+    for lineNumber, line in StrSplit(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`n", "`r") {
         if (!call && RegExMatch(line, "^Initialize\(\)\s*$"))
-            call := number
+            call := lineNumber
         if (!RegExMatch(line, "i)^(global\s+)?[a-z_]\w*\s*:="))
             continue
         found += 1
-        Check(!call, "line " number " gives a first value after the call of Initialize() in line " call ": " line)
+        Check(!call, "line " lineNumber " gives a first value after the call of Initialize() in line " call ": " line)
     }
     Check(call, "the call of Initialize() was not found")
     Check(found >= 73, "only " found " first values were found. There were 73 when this row was written: when one was removed, lower that number here")
@@ -2351,16 +2351,16 @@ T_WriteHelperFile(path, version) {
     static MARK := "8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae", HEADER := 40, PLACES := 57, TEXTS := 89
     libraries := '{"libraries":{"updater-helper/1.0.0":{}}}'
     settings := '{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"' version '"}]}}'
-    file := Buffer(TEXTS + StrLen(libraries) + StrLen(settings) + 1, 0)
-    NumPut("Int64", HEADER, file)
+    fileBytes := Buffer(TEXTS + StrLen(libraries) + StrLen(settings) + 1, 0)
+    NumPut("Int64", HEADER, fileBytes)
     Loop StrLen(MARK) // 2
-        NumPut("UChar", Integer("0x" SubStr(MARK, A_Index * 2 - 1, 2)), file, 7 + A_Index)
-    NumPut("UChar", 4, file, HEADER + 12)
-    StrPut("test", file.Ptr + HEADER + 13, "UTF-8")
-    NumPut("Int64", TEXTS, "Int64", StrLen(libraries), "Int64", TEXTS + StrLen(libraries), "Int64", StrLen(settings), file, PLACES)
-    StrPut(libraries, file.Ptr + TEXTS, "UTF-8")        ; each ends with a zero byte, which the next one covers
-    StrPut(settings, file.Ptr + TEXTS + StrLen(libraries), "UTF-8")
+        NumPut("UChar", Integer("0x" SubStr(MARK, A_Index * 2 - 1, 2)), fileBytes, 7 + A_Index)
+    NumPut("UChar", 4, fileBytes, HEADER + 12)
+    StrPut("test", fileBytes.Ptr + HEADER + 13, "UTF-8")
+    NumPut("Int64", TEXTS, "Int64", StrLen(libraries), "Int64", TEXTS + StrLen(libraries), "Int64", StrLen(settings), fileBytes, PLACES)
+    StrPut(libraries, fileBytes.Ptr + TEXTS, "UTF-8")        ; each ends with a zero byte, which the next one covers
+    StrPut(settings, fileBytes.Ptr + TEXTS + StrLen(libraries), "UTF-8")
     written := FileOpen(path, "w", "UTF-8-RAW")
-    written.RawWrite(file)
+    written.RawWrite(fileBytes)
     written.Close()
 }
