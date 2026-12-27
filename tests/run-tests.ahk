@@ -2085,6 +2085,7 @@ Test_DialogsAnswerWhileTheyAreBuilt() {
         Eq(themed, "done", "update dialog: a change of the theme while it is built")
         putBack()
 
+        Eq(Tracked(), 1, "test setup: tracked windows before the exit dialog")
         if (Tracked()) {        ; without a window in the tray it would end this program
             putBack := T_AtTheNextFont(() => themed := T_SaidBy(() => (ApplyThemeToExitDialog(), "done"))), themed := "not asked"
             ConfirmExitFromMenu()

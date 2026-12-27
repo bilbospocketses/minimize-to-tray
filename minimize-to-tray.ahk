@@ -74,6 +74,7 @@ global UpdateVersion    := ""            ; the new version string from the helpe
 global UpdateNotes      := ""            ; release notes for UpdateVersion, from updater-helper check
 global pulsePhase       := 0.0           ; phase angle for the About dialog's pulsing dot animation
 global appImagePath     := ""            ; resolved at script init - source file in dev, %TEMP% in compiled
+global appUpdateIconPath := ""           ; the same for the tray icon with the update dot
 
 ; Run-on-login state. The in-process global is the source of truth so dev-mode
 ; toggles persist within a session without writing the registry (raw .ahk
