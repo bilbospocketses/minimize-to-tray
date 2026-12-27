@@ -93,6 +93,7 @@ T_RunAll() {
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_TimesInTheLogsIgnoreTheUsersCalendar,
         Test_LogDoesNotNameTheAccount,
+        Test_RescueLogDoesNotNameTheAccount,
         Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
@@ -1858,6 +1859,23 @@ Test_LogDoesNotNameTheAccount() {
     }
 
     Logged(line) => RTrim(SubStr(T_DiagLog(() => DiagLog(line)), 22), "`n")     ; without the time and the two spaces behind it
+}
+Test_RescueLogDoesNotNameTheAccount() {
+    ; As the row above, with the text of a failed write. A line break becomes a space, but is not one in the name of a folder.
+    profile := EnvGet("USERPROFILE"), folder := "C:\Users\Erik.B"
+    try {
+        EnvSet("USERPROFILE", folder)
+        for row in [["MoveFileExW failed: 5 (dst=" folder "\AppData\Local\hidden.json)", "MoveFileExW failed: 5 (dst=%USERPROFILE%\AppData\Local\hidden.json)"]
+            , ["Not in " folder "`r`nSee logs\a", "Not in %USERPROFILE% See logs\a"]
+            , ["Not in C:\Users\Erik.Bo\a", "Not in C:\Users\Erik.Bo\a"]]
+            Eq(Logged(row[1]), row[2], "rescue.log of <" row[1] ">")
+        EnvSet("USERPROFILE", "")
+        Eq(Logged(folder "\a"), folder "\a", "rescue.log without the variable")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
+
+    Logged(line) => RTrim(SubStr(T_RescueLog(() => LogRescue(line)), 22), "`n")     ; without the time and the space behind it
 }
 Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar() {
     code := T_Source("DumpActiveWindow")

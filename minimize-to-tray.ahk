@@ -2655,11 +2655,15 @@ DiagLog(msg) {
     }
     ; Local time, by the digits: FormatTime would write it in the calendar chosen in Windows (see IsoUtc).
     stamp := RegExReplace(A_Now, "^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$", "$1-$2-$3 $4:$5:$6")
+    try FileAppend(stamp "  " WithoutAccountName(msg) "`n", DIAG_LOG_FILE, "UTF-8")
+}
+
+WithoutAccountName(msg) {
     ; People send the log with a report, so it does not say the name of their account: the profile folder is written as
     ; %USERPROFILE%. A folder whose name only begins the same stays (Alan, Al.PC or "Al Smith" beside Al).
     if ((profile := EnvGet("USERPROFILE")) != "")
         msg := RegExReplace(msg, "i)" RegExReplace(profile, "[\\.+*?|^$(){}\[\]]", "\$0") "(?![.'_-]?[\pL\pN]| [^\\/:*?`"<>|]*\\)", "%USERPROFILE%")
-    try FileAppend(stamp "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
+    return msg
 }
 
 DiagProbeIconExists(hWnd, uid) {
@@ -2908,7 +2912,7 @@ LogRescue(message) {
     if (RESCUE_LOG_FILE == "")
         return
     try {
-        clean := StrReplace(StrReplace(message, "`r", ""), "`n", " ")
+        clean := StrReplace(StrReplace(WithoutAccountName(message), "`r", ""), "`n", " ")
         line  := IsoUtc(A_NowUTC) " " clean "`n"
         FileAppend(line, RESCUE_LOG_FILE, "UTF-8")
     }
