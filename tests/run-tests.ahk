@@ -1839,10 +1839,21 @@ T_Contrast(a, b) {
     light(color) => 0.2126 * part(color >> 16) + 0.7152 * part(color >> 8 & 0xFF) + 0.0722 * part(color & 0xFF) + 0.05
     return Max(light(a), light(b)) / Min(light(a), light(b))
 }
-T_LooksAtCheckbox(ctrl, theme) {
+T_SamePixels(a, b) {
+    if (a.Length != b.Length)
+        return false
+    for i, color in a
+        if (color != b[i])
+            return false
+    return true
+}
+T_LooksAtCheckbox(ctrl, theme, which) {
     ; What the person sees of it. By contrast, not by color: Windows smooths letters.
+    ; While Windows opens a window, it changes the picture for a moment. The person sees the finished one, so only a picture that stands still counts.
     static ENOUGH := 20         ; pixels. A label has several hundred
-    what := "'" ctrl.Text "' in the " theme " theme", back := Integer("0x" GetThemePalette(theme).bg), colors := []
+    static STILL := 120         ; ms. A_TickCount goes in steps of up to 16, so these are 100 at least
+    what := "'" ctrl.Text "' in the " theme " theme, " which " look", back := Integer("0x" GetThemePalette(theme).bg), colors := []
+    before := [], since := 0, onBack := false, moved := false
     focused := "test setup: " what ": it has the focus, whose rectangle would count as letters", hasFocus := ctrl.Focused
     if (hasFocus)
         return Check(false, focused)
@@ -1855,22 +1866,30 @@ T_LooksAtCheckbox(ctrl, theme) {
     }
     onScreen() {
         wasCritical := Critical(-1), same := 0          ; nothing is drawn between the two, so no half of a drawing is read
+        began := A_TickCount, now := Buffer(16, 0)
         try {
             DllCall("dwmapi\DwmFlush")
             colors := T_Pixels(x, y, w, h), hasFocus := ctrl.Focused
+            DllCall("GetWindowRect", "Ptr", ctrl.Hwnd, "Ptr", now)
         } finally
             Critical(wasCritical)
-        if (hasFocus)
+        moved := (NumGet(now, 0, "Int64") != NumGet(rect, 0, "Int64") || NumGet(now, 8, "Int64") != NumGet(rect, 8, "Int64"))
+        if (hasFocus || moved)
             return true         ; no use to wait
         for color in colors
             same += (color == back)
-        return same * 3 > colors.Length
+        onBack := (same * 3 > colors.Length)
+        if (!T_SamePixels(colors, before))
+            before := colors, since := A_TickCount      ; the first picture of its kind: the time after it, and before each later one
+        return onBack && began - since >= STILL
     }
-    if (!T_Wait(onScreen, what ": it is not drawn on the background of that theme"))
-        return
+    if (!T_Wait(onScreen, what ": there is no finished picture of it"))
+        return Check(false, what ": " (onBack ? "its picture does not stand still" : "it is not drawn on the background of that theme"))
     if (hasFocus)
         return Check(false, focused)
-    box := 0, label := 0, clear := 0, best := 1, dark := 0, black := 1
+    if (moved)
+        return Check(false, "test setup: " what ": it was moved or resized while the test looked at it")
+    box := 0, label := 0, clear := 0, best := 1, dark := 0, black := 1, places := ""
     for i, color in colors {
         ratio := T_Contrast(color, back)
         if (Mod(i - 1, w) < h) {        ; the box and the gap behind it are about as wide as the line is high
@@ -1878,8 +1897,11 @@ T_LooksAtCheckbox(ctrl, theme) {
             continue
         }
         label += (ratio >= 1.1), clear += (ratio >= 4.5), best := Max(best, ratio)
-        if (theme = "dark" && ratio >= 1.1 && T_Contrast(color, 0) < T_Contrast(back, 0))       ; darker. Black has 1.27 here
+        if (theme = "dark" && ratio >= 1.1 && T_Contrast(color, 0) < T_Contrast(back, 0)) {     ; darker. Black has 1.27 here
             dark += 1, black := Max(black, ratio)
+            if (dark <= 20)
+                places .= Format(" | {},{} {:06X}", Mod(i - 1, w), (i - 1) // w, color)
+        }
     }
     Check(box >= ENOUGH, what ": no box is drawn, " box " pixels")
     if (label < ENOUGH)
@@ -1887,7 +1909,7 @@ T_LooksAtCheckbox(ctrl, theme) {
     if (clear < ENOUGH)
         return Check(false, what ": the label cannot be read: contrast " Round(best, 1) " to its background, 4.5 is wanted (" clear " of " label " pixels have it)")
     ; A light label that lies just over the black one of Windows leaves no pixel darker than the background; one pixel beside it, dozens.
-    Check(!dark, what ": the black label of Windows shows beside the light one: " dark " pixels are darker than the background, contrast up to " Round(black, 2))
+    Check(!dark, what ": the black label of Windows shows beside the light one: " dark " pixels are darker than the background, contrast up to " Round(black, 2) places)
 }
 Test_AboutLabelsCanBeReadInBothThemes() {
     global themeState
@@ -1896,11 +1918,12 @@ Test_AboutLabelsCanBeReadInBothThemes() {
     try {
         aboutControlRefs["okButton"].Focus()            ; no focus rectangle among the pixels
         for theme in ["dark", "light", "dark"] {        ; the second and the third while the window is open
+            which := ["first", "second", "third"][A_Index]
             if (A_Index > 1)
                 ToggleTheme()
-            Eq(themeState, theme, "test setup: theme")
+            Eq(themeState, theme, "test setup: theme, " which " look")
             for ctrl in [aboutRunOnLoginCb, aboutRunAsAdminCb]
-                T_LooksAtCheckbox(ctrl, theme)
+                T_LooksAtCheckbox(ctrl, theme, which)
         }
     } finally {
         CloseAbout()
