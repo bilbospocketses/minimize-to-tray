@@ -8,7 +8,8 @@
       1. Ahk2Exe compiles minimize-to-tray.ahk into a self-contained Windows .exe
          bundling the AutoHotkey v2 runtime stub and embedding the app icon + png.
       2. dotnet publishes updater-helper as a self-contained single-file .exe.
-      3. dotnet vpk pack bundles both into a Velopack Setup.exe + .nupkg.
+      3. dotnet vpk pack bundles both, with the license texts, into a Velopack
+         Setup.exe + .nupkg, and check-notices.ps1 looks at the packages.
 
     All build-time binaries are vendored under dependencies/ or pinned in
     dotnet-tools.json (vpk). No system PATH dependency, no AutoHotkey install
@@ -32,12 +33,13 @@
 
 .NOTES
     Output (dist/): minimize-to-tray-win-Setup.exe + minimize-to-tray-win-Portable.zip
-    + minimize-to-tray-<version>-full.nupkg + RELEASES + releases.win.json + assets.win.json.
+    + minimize-to-tray-<version>-full.nupkg + RELEASES + releases.win.json + assets.win.json
+    + AutoHotkey-<version>-source.zip.
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.39',
+    [string]$Version = '1.0.40',
     [switch]$SkipHelper
 )
 
@@ -59,16 +61,34 @@ $a2eVer  = 'v1.1.37.02a2'
 $ahkStub = Join-Path $repoRoot "dependencies\autohotkey\$ahkVer\AutoHotkey64.exe"
 $ahk2exe = Join-Path $repoRoot "dependencies\autohotkey\ahk2exe\$a2eVer\Ahk2Exe.exe"
 
+# License texts, and the source of the bundled AutoHotkey, which each release carries
+$licenseFile  = Join-Path $repoRoot 'LICENSE'
+$noticesFile  = Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md'
+$checkNotices = Join-Path $repoRoot 'check-notices.ps1'
+$pinTable     = Join-Path $repoRoot 'dependencies\README.md'
+$ahkSrcName   = "AutoHotkey-$($ahkVer.TrimStart('v'))-source.zip"
+$ahkSource    = Join-Path $repoRoot "dependencies\autohotkey\$ahkVer\$ahkSrcName"
+
 # Velopack package metadata
 $packId    = 'minimize-to-tray'
 $packTitle = 'minimize-to-tray'
 $packAuth  = 'Jamie Chapman'
 
 # ---- Sanity checks ---------------------------------------------------------
-foreach ($f in @($srcAhk, $icon, $png, $helperProj, $ahkStub, $ahk2exe)) {
+foreach ($f in @($srcAhk, $icon, $png, $helperProj, $ahkStub, $ahk2exe, $licenseFile, $noticesFile, $checkNotices, $pinTable, $ahkSource)) {
     if (-not (Test-Path -LiteralPath $f)) {
         throw "Missing required file: $f"
     }
+}
+
+# The source of AutoHotkey must be the pinned one: its row in dependencies/README.md has the sum.
+$pin = [regex]::Match([System.IO.File]::ReadAllText($pinTable), "(?m)^\|[^\r\n]*/$([regex]::Escape($ahkSrcName))\)[^\r\n]*``([0-9a-f]{64})``")
+if (-not $pin.Success) {
+    throw "$pinTable has no row with a SHA256 for $ahkSrcName."
+}
+$ahkSourceSum = (Get-FileHash -LiteralPath $ahkSource -Algorithm SHA256).Hash
+if ($ahkSourceSum -ne $pin.Groups[1].Value) {
+    throw "$ahkSource has SHA256 $ahkSourceSum, not the one in $pinTable."
 }
 
 # Clean dist/
@@ -178,6 +198,23 @@ if ($SkipHelper.IsPresent) {
 $helperSizeKB = [math]::Round((Get-Item -LiteralPath $helperExePath).Length / 1KB, 1)
 Write-Host ('      built : ' + $helperSizeKB + ' KB')
 
+# ---- License texts ---------------------------------------------------------
+# They go into the packages beside the two programs. .NET publishes its own notices for each
+# version of its runtime, so they come from the pack of the very runtime that is in the helper.
+$dotnetVer     = & $checkNotices -RuntimeOf $helperExePath
+$nugetLine     = @(& dotnet nuget locals global-packages --list | Where-Object { $_ -match '^\s*(info\s*:\s*)?global-packages:' })
+if ($nugetLine.Count -ne 1) {
+    throw 'dotnet does not say where its packages are.'
+}
+$nugetDir      = ($nugetLine[0] -replace '^.*?global-packages:\s*', '').Trim()
+$dotnetNotices = Join-Path $nugetDir "microsoft.netcore.app.runtime.win-x64\$dotnetVer\THIRD-PARTY-NOTICES.TXT"
+if (-not (Test-Path -LiteralPath $dotnetNotices)) {
+    throw "The notices of .NET $dotnetVer, which is in $helperExeName, are not at $dotnetNotices."
+}
+Copy-Item -LiteralPath $licenseFile, $noticesFile -Destination $stagingDir
+Copy-Item -LiteralPath $dotnetNotices -Destination (Join-Path $stagingDir "THIRD-PARTY-NOTICES-DOTNET-$dotnetVer.txt")
+Write-Host ('      notices : LICENSE, THIRD-PARTY-NOTICES.md, .NET ' + $dotnetVer)
+
 # ---- Stage 3: vpk pack -----------------------------------------------------
 Write-Host ''
 Write-Host ('[3/3] vpk pack -> Velopack Setup.exe + bundle')
@@ -232,6 +269,11 @@ try {
 if (Test-Path -LiteralPath $stagingDir) {
     Remove-Item -Recurse -Force -LiteralPath $stagingDir
 }
+
+Copy-Item -LiteralPath $ahkSource -Destination $distDir
+
+# ---- Check -----------------------------------------------------------------
+& $checkNotices -DistDir $distDir -AhkVersion $ahkVer -DotnetNotices $dotnetNotices
 
 # ---- Report ----------------------------------------------------------------
 Write-Host ''

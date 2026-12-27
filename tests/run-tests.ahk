@@ -82,6 +82,8 @@ T_RunAll() {
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
+        Test_StartOffersAWindowThatWasLeftHidden,
+        Test_GlobalsHaveTheirFirstValueBeforeTheStart,
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
@@ -92,7 +94,9 @@ T_RunAll() {
         Test_IconExtractionDoesNotLeak,
         Test_ReopeningAboutKeepsItsThemeControls,
         Test_AboutOpensWithADamagedImage,
+        Test_AboutLabelsCanBeReadInBothThemes,
         Test_ThemeSwitchReachesEveryOpenDialog,
+        Test_DialogsAnswerWhileTheyAreBuilt,
         Test_ThemePillTooltips,
         Test_DarkModeFunctionsAreFound,
         Test_DarkModeValueFitsTheWindowsBuild,
@@ -106,6 +110,7 @@ T_RunAll() {
         Test_OldAnswerFilesAreDeleted,
         Test_FailedUpdateCheckIsLogged,
         Test_UpdateThatCouldNotBeInstalledIsReported,
+        Test_RuntimeOfTheHelperIsReadByWindowsPowerShell,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -1587,6 +1592,112 @@ Test_HotkeysWaitForTheStartToFinish() {
     }
     EnvSet("LOCALAPPDATA", T_SANDBOX)
 }
+Test_StartOffersAWindowThatWasLeftHidden() {
+    ; The whole app as a program of its own, once in each theme. It is a copy that reads its settings from
+    ; a registry key of the tests, so the user's own stay as they are. Its last line writes the theme it
+    ; has to a file: that line runs when the start has come to its end.
+    key := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    folder := T_SANDBOX "\whole-start", app := folder "\app.ahk"
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), '"' APP_REG_KEY '"', '"' key '"', , &places)
+    Eq(places, 1, "test setup: places with the name of the settings key")
+    if (places != 1)
+        return
+    try {
+        DirCreate(folder "\bilbospocketses\minimize-to-tray")
+        FileAppend(code '`nFileAppend(themeState, EnvGet("MTT_TEST_OUT"))`n', app, "UTF-8")
+        for theme in ["dark", "light"] {
+            RegWrite(theme, "REG_SZ", key, APP_THEME_REG_VALUE)
+            T_StartWithAWindowLeftHidden(app, folder, theme)
+        }
+    } finally {
+        try RegDeleteKey(key)
+        try DirDelete(folder, true)
+    }
+}
+T_StartWithAWindowLeftHidden(app, folder, theme) {
+    w := Victim("plain", 100, 100, "mtt left hidden " theme)[1]
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: visible after the hide")
+    FileCopy(HIDDEN_STATE_FILE, folder "\bilbospocketses\minimize-to-tray\hidden.json", true)
+    UntrackWindow(w)            ; from here on only the app's own list has it
+    out := folder "\theme.txt", dialog := 0, box := 0, pid := 0
+    try FileDelete(out)
+    EnvSet("LOCALAPPDATA", folder)
+    EnvSet("MTT_TEST_OUT", out)
+    try
+        Run(Format('"{1}" "{2}"', A_AhkPath, app), , , &pid)
+    finally
+        EnvSet("LOCALAPPDATA", T_SANDBOX)
+    T_Pids.Push(pid)
+    try {
+        T_Wait(ShowsSomething, theme ": the app shows nothing")
+        Check(dialog, theme ": 'Restore hidden windows' does not come. The app shows: <" T_TextOf(box) ">")
+        if (!dialog)
+            return              ; to the finally below
+        pressed := 0
+        for control in WinGetControlsHwnd(dialog) {
+            if (ControlGetText(control) == "Restore &All") {
+                ControlClick(control), pressed := 1
+                break           ; the dialog closes now
+            }
+        }
+        Eq(pressed, 1, theme ": buttons 'Restore All'")
+        T_Wait(() => Visible(w), theme ": 'Restore All' does not show the window")
+        T_Wait(() => !DllCall("IsWindow", "Ptr", dialog), theme ": the dialog does not close")
+        T_Wait(() => Said() != "", theme ": the start does not come to its end")
+        Eq(Said(), theme, "test setup: theme of the app")
+        box := T_OnScreen(pid, "#32770")
+        Check(!box, theme ": the app shows a message: <" T_TextOf(box) ">")
+        ; It ends by itself when it is asked to, and takes its tray icon along.
+        DllCall("PostMessageW", "Ptr", WinExist("ahk_class AutoHotkey ahk_pid " pid), "UInt", 0x10, "Ptr", 0, "Ptr", 0)     ; WM_CLOSE
+        T_Wait(() => !ProcessExist(pid), theme ": the app does not end")
+    } finally {
+        try ProcessClose(pid)
+        T_Wait(() => !ProcessExist(pid), "test setup: the app still runs after it was killed")
+        T_Pids.Pop()
+    }
+
+    ShowsSomething() {
+        dialog := T_OnScreen(pid, "AutoHotkeyGUI", "Restore hidden windows"), box := T_OnScreen(pid, "#32770")
+        return dialog || box || !ProcessExist(pid)
+    }
+    Said() {
+        try return FileRead(out, "UTF-8")       ; the app may be writing it
+        return ""
+    }
+}
+T_OnScreen(pid, cls, title := "") {
+    ; The window of that program that can be seen, or 0. An empty title stands for any.
+    for hwnd in WinGetList("ahk_class " cls " ahk_pid " pid) {
+        try {
+            if (Visible(hwnd) && (title == "" || WinGetTitle(hwnd) == title))
+                return hwnd
+        }
+    }
+    return 0
+}
+T_TextOf(hwnd) {
+    ; All the text in a window, in one line.
+    if (!hwnd)
+        return "nothing"
+    try return Trim(RegExReplace(WinGetText(hwnd), "\R+", " / "), " /")
+    return "a window that cannot be read"
+}
+Test_GlobalsHaveTheirFirstValueBeforeTheStart() {
+    ; Initialize() can already show a dialog, whose messages reach functions that read the globals. A
+    ; line that begins at the left margin stands outside every function.
+    call := 0, found := 0
+    for lineNumber, line in StrSplit(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`n", "`r") {
+        if (!call && RegExMatch(line, "^Initialize\(\)\s*$"))
+            call := lineNumber
+        if (!RegExMatch(line, "i)^(global\s+)?[a-z_]\w*\s*:="))
+            continue
+        found += 1
+        Check(!call, "line " lineNumber " gives a first value after the call of Initialize() in line " call ": " line)
+    }
+    Check(call, "the call of Initialize() was not found")
+    Check(found >= 73, "only " found " first values were found. There were 73 when this row was written: when one was removed, lower that number here")
+}
 Test_RestoreDuringHideDoesNotLoseTheWindow() {
     ; A click on the tray icon after the window got its entry but before it is hidden. Writing
     ; the record walks the list of records in between, so that is where the click comes.
@@ -1816,6 +1927,119 @@ Test_AboutOpensWithADamagedImage() {
         CloseAbout()
     }
 }
+T_Pixels(x, y, w, h) {
+    ; The colors on the screen there, line by line, as 0xRRGGBB.
+    screen := DllCall("GetDC", "Ptr", 0, "Ptr"), copy := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
+    bitmap := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", w, "Int", h, "Ptr"), was := DllCall("SelectObject", "Ptr", copy, "Ptr", bitmap, "Ptr")
+    copied := DllCall("BitBlt", "Ptr", copy, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", screen, "Int", x, "Int", y, "UInt", 0x00CC0020)     ; SRCCOPY
+    DllCall("SelectObject", "Ptr", copy, "Ptr", was)
+    info := Buffer(40, 0), bits := Buffer(w * h * 4, 0), colors := []           ; BITMAPINFOHEADER, 32 bits for each pixel, from the top
+    NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 32, info)
+    lines := DllCall("GetDIBits", "Ptr", copy, "Ptr", bitmap, "UInt", 0, "UInt", h, "Ptr", bits, "Ptr", info, "UInt", 0)
+    DllCall("DeleteObject", "Ptr", bitmap), DllCall("DeleteDC", "Ptr", copy), DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    if (!copied || lines != h)
+        throw Error("test setup: the screen cannot be read")
+    Loop w * h
+        colors.Push(NumGet(bits, (A_Index - 1) * 4, "UInt") & 0xFFFFFF)
+    return colors
+}
+T_Contrast(a, b) {
+    ; From 1, the same, to 21, black on white: the ratio that WCAG 2 goes by. It wants 4.5 for text.
+    part(value) => (value /= 255, value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+    light(color) => 0.2126 * part(color >> 16) + 0.7152 * part(color >> 8 & 0xFF) + 0.0722 * part(color & 0xFF) + 0.05
+    return Max(light(a), light(b)) / Min(light(a), light(b))
+}
+T_SamePixels(a, b) {
+    if (a.Length != b.Length)
+        return false
+    for i, color in a
+        if (color != b[i])
+            return false
+    return true
+}
+T_LooksAtCheckbox(ctrl, theme, which) {
+    ; What the person sees of it. By contrast, not by color: Windows smooths letters.
+    ; While Windows opens a window, it changes the picture for a moment. The person sees the finished one, so only a picture that stands still counts.
+    static ENOUGH := 20         ; pixels. A label has several hundred
+    static STILL := 120         ; ms. A_TickCount goes in steps of up to 16, so these are 100 at least
+    what := "'" ctrl.Text "' in the " theme " theme, " which " look", back := Integer("0x" GetThemePalette(theme).bg), colors := []
+    before := [], since := 0, onBack := false, moved := false
+    focused := "test setup: " what ": it has the focus, whose rectangle would count as letters", hasFocus := ctrl.Focused
+    if (hasFocus)
+        return Check(false, focused)
+    rect := Buffer(16, 0), DllCall("GetWindowRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
+    x := NumGet(rect, 0, "Int"), y := NumGet(rect, 4, "Int"), w := NumGet(rect, 8, "Int") - x, h := NumGet(rect, 12, "Int") - y
+    for place in [0.05, 0.3, 0.5, 0.7, 0.95] {
+        over := DllCall("WindowFromPoint", "Int64", Integer(y + h // 2) << 32 | Integer(x + w * place) & 0xFFFFFFFF, "Ptr")
+        if (over != ctrl.Hwnd)
+            return Check(false, what ": something covers it: " over " '" WinGetTitle("ahk_id " over) "'")
+    }
+    onScreen() {
+        wasCritical := Critical(-1), same := 0          ; nothing is drawn between the two, so no half of a drawing is read
+        began := A_TickCount, now := Buffer(16, 0)
+        try {
+            DllCall("dwmapi\DwmFlush")
+            colors := T_Pixels(x, y, w, h), hasFocus := ctrl.Focused
+            DllCall("GetWindowRect", "Ptr", ctrl.Hwnd, "Ptr", now)
+        } finally
+            Critical(wasCritical)
+        moved := (NumGet(now, 0, "Int64") != NumGet(rect, 0, "Int64") || NumGet(now, 8, "Int64") != NumGet(rect, 8, "Int64"))
+        if (hasFocus || moved)
+            return true         ; no use to wait
+        for color in colors
+            same += (color == back)
+        onBack := (same * 3 > colors.Length)
+        if (!T_SamePixels(colors, before))
+            before := colors, since := A_TickCount      ; the first picture of its kind: the time after it, and before each later one
+        return onBack && began - since >= STILL
+    }
+    if (!T_Wait(onScreen, what ": there is no finished picture of it"))
+        return Check(false, what ": " (onBack ? "its picture does not stand still" : "it is not drawn on the background of that theme"))
+    if (hasFocus)
+        return Check(false, focused)
+    if (moved)
+        return Check(false, "test setup: " what ": it was moved or resized while the test looked at it")
+    box := 0, label := 0, clear := 0, best := 1, dark := 0, black := 1, places := ""
+    for i, color in colors {
+        ratio := T_Contrast(color, back)
+        if (Mod(i - 1, w) < h) {        ; the box and the gap behind it are about as wide as the line is high
+            box += (ratio >= 2)
+            continue
+        }
+        label += (ratio >= 1.1), clear += (ratio >= 4.5), best := Max(best, ratio)
+        if (theme = "dark" && ratio >= 1.1 && T_Contrast(color, 0) < T_Contrast(back, 0)) {     ; darker. Black has 1.27 here
+            dark += 1, black := Max(black, ratio)
+            if (dark <= 20)
+                places .= Format(" | {},{} {:06X}", Mod(i - 1, w), (i - 1) // w, color)
+        }
+    }
+    Check(box >= ENOUGH, what ": no box is drawn, " box " pixels")
+    if (label < ENOUGH)
+        return Check(false, what ": no label is drawn, " label " pixels")
+    if (clear < ENOUGH)
+        return Check(false, what ": the label cannot be read: contrast " Round(best, 1) " to its background, 4.5 is wanted (" clear " of " label " pixels have it)")
+    ; A light label that lies just over the black one of Windows leaves no pixel darker than the background; one pixel beside it, dozens.
+    Check(!dark, what ": the black label of Windows shows beside the light one: " dark " pixels are darker than the background, contrast up to " Round(black, 2) places)
+}
+Test_AboutLabelsCanBeReadInBothThemes() {
+    global themeState
+    was := themeState, themeState := "dark"
+    ApplyAppDarkMode(themeState), ShowAbout()
+    try {
+        aboutControlRefs["okButton"].Focus()            ; no focus rectangle among the pixels
+        for theme in ["dark", "light", "dark"] {        ; the second and the third while the window is open
+            which := ["first", "second", "third"][A_Index]
+            if (A_Index > 1)
+                ToggleTheme()
+            Eq(themeState, theme, "test setup: theme, " which " look")
+            for ctrl in [aboutRunOnLoginCb, aboutRunAsAdminCb]
+                T_LooksAtCheckbox(ctrl, theme, which)
+        }
+    } finally {
+        CloseAbout()
+        themeState := was, ApplyAppDarkMode(themeState)
+    }
+}
 Test_ThemeSwitchReachesEveryOpenDialog() {
     global UpdateVersion := "9.9.9"
     before := themeState
@@ -1834,6 +2058,84 @@ Test_ThemeSwitchReachesEveryOpenDialog() {
     CloseRescue()
     CloseUpdateDialog()
     CloseExitDialog()
+}
+Test_DialogsAnswerWhileTheyAreBuilt() {
+    ; A click in the tray menu can come in the middle of it: "Exit" asks how many windows wait in the
+    ; rescue dialog, and a change of the theme goes through every dialog there is. Here the building itself
+    ; asks: the list of windows when its length is read for the dialog's text, and in the other two dialogs
+    ; the first font that is set.
+    global UpdateVersion := "9.9.9"
+    waiting := "", themed := "", putBack := ""
+    survivors := T_AskedList()
+    survivors.Push(T_Record(5), T_Record(6))
+    for entry in survivors
+        entry.hiddenAt := "2026-12-25T01:02:03Z"
+    survivors.onLength := AskRescue
+    w := Victim("plain", 100, 100, "mtt while built")
+    HideAndStash(w[1])
+    Eq(Tracked(), 1, "test setup: tracked windows")
+    try {
+        ShowRescueDialog(survivors)
+        Eq(waiting, 2, "rescue dialog: windows that wait in it, asked while it is built")
+        Eq(themed, "done", "rescue dialog: a change of the theme while it is built")
+        CloseRescue()
+
+        putBack := T_AtTheNextFont(() => themed := T_SaidBy(() => (ApplyThemeToUpdateDialog(), "done"))), themed := "not asked"
+        ShowUpdateDialog()
+        Eq(themed, "done", "update dialog: a change of the theme while it is built")
+        putBack()
+
+        Eq(Tracked(), 1, "test setup: tracked windows before the exit dialog")
+        if (Tracked()) {        ; without a window in the tray it would end this program
+            putBack := T_AtTheNextFont(() => themed := T_SaidBy(() => (ApplyThemeToExitDialog(), "done"))), themed := "not asked"
+            ConfirmExitFromMenu()
+            Eq(themed, "done", "exit dialog: a change of the theme while it is built")
+        }
+    } finally {
+        if (putBack)
+            putBack()
+        CloseRescue()
+        CloseUpdateDialog()
+        CloseExitDialog()
+    }
+
+    AskRescue() {
+        waiting := T_SaidBy(() => RescueDialogEntries().Length)
+        themed := T_SaidBy(() => (ApplyThemeToRescue(), "done"))
+    }
+}
+class T_AskedList extends Array {
+    ; Calls onLength once, when its length is read for the first time.
+    onLength := ""
+    Length {
+        get {
+            action := this.onLength
+            this.onLength := ""
+            if (action)
+                action()
+            return super.Length
+        }
+    }
+}
+T_AtTheNextFont(action) {
+    ; The next SetFont() of any dialog runs action first. Returns what puts the old SetFont() back.
+    own := Gui.Prototype.GetOwnPropDesc("SetFont"), setFont := own.Call
+    Gui.Prototype.DefineProp("SetFont", { call: AskFirst })
+    return () => Gui.Prototype.DefineProp("SetFont", own)
+
+    AskFirst(dialog, args*) {
+        ask := action, action := ""
+        if (ask)
+            ask()
+        return setFont(dialog, args*)
+    }
+}
+T_SaidBy(action) {
+    ; What it returns, or the error it throws.
+    try
+        return action()
+    catch as e
+        return Type(e) ": " e.Message
 }
 Test_ThemePillTooltips() {
     other := (themeState = "light") ? "dark" : "light"
@@ -2026,4 +2328,39 @@ Test_UpdateThatCouldNotBeInstalledIsReported() {
     } finally {
         EnvSet("LOCALAPPDATA", T_SANDBOX)
     }
+}
+Test_RuntimeOfTheHelperIsReadByWindowsPowerShell() {
+    ; check-notices.ps1 as a person starts it, with the PowerShell 5.1 that every Windows has. The suite has
+    ; no built updater-helper.exe, so it makes a file with the parts of one that the script reads.
+    helper := T_SANDBOX "\runtime-of.exe", out := T_SANDBOX "\runtime-of.txt"
+    ; PSModulePath: when PowerShell 7 started the suite, it names folders that are not for 5.1.
+    cmd := Format('{1} /c "(set "PSModulePath=" & "{2}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass'
+        . ' -File "{3}\..\check-notices.ps1" -RuntimeOf "{4}" && echo exit 0 || echo another exit) > "{5}" 2>&1"', A_ComSpec, A_WinDir, A_ScriptDir, helper, out)
+    try {
+        T_WriteHelperFile(helper, "99.1.2")
+        T_RunToEnd(cmd, "Hide")
+        Eq(Trim(RegExReplace(FileRead(out), "\s+", " ")), "99.1.2 exit 0", "what check-notices.ps1 -RuntimeOf says")
+    } finally {
+        for path in [helper, out]
+            try FileDelete(path)
+    }
+}
+T_WriteHelperFile(path, version) {
+    ; A .NET program in one file names its header by its place, right before a fixed mark. The header has 12 bytes
+    ; of numbers, a name with its length before it, and the place and length of two texts: libraries and settings.
+    static MARK := "8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae", HEADER := 40, PLACES := 57, TEXTS := 89
+    libraries := '{"libraries":{"updater-helper/1.0.0":{}}}'
+    settings := '{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"' version '"}]}}'
+    fileBytes := Buffer(TEXTS + StrLen(libraries) + StrLen(settings) + 1, 0)
+    NumPut("Int64", HEADER, fileBytes)
+    Loop StrLen(MARK) // 2
+        NumPut("UChar", Integer("0x" SubStr(MARK, A_Index * 2 - 1, 2)), fileBytes, 7 + A_Index)
+    NumPut("UChar", 4, fileBytes, HEADER + 12)
+    StrPut("test", fileBytes.Ptr + HEADER + 13, "UTF-8")
+    NumPut("Int64", TEXTS, "Int64", StrLen(libraries), "Int64", TEXTS + StrLen(libraries), "Int64", StrLen(settings), fileBytes, PLACES)
+    StrPut(libraries, fileBytes.Ptr + TEXTS, "UTF-8")        ; each ends with a zero byte, which the next one covers
+    StrPut(settings, fileBytes.Ptr + TEXTS + StrLen(libraries), "UTF-8")
+    written := FileOpen(path, "w", "UTF-8-RAW")
+    written.RawWrite(fileBytes)
+    written.Close()
 }

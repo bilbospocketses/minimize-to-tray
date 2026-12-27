@@ -33,6 +33,28 @@ When a newer version is published to the [Releases page](https://github.com/bilb
 
 The update check runs ~5 seconds after each launch, every 5 minutes in the background, and when you open the About dialog — so the dot appears on its own without opening anything. Once an update has been detected the app stops re-checking (opening About won't fire a redundant check). If a check finds an update while About is open, the dot pops in live.
 
+## Removing it
+
+**First, if you use Run on login:** turn it off in the About window before you remove the app. If you turned it on while minimize-to-tray ran as administrator, turn it off while it runs as administrator too: with normal rights Windows does not allow the change, and the app tells you so.
+
+**Installed with the Setup program:** remove it in Windows' Settings under Apps. This shows any windows that are still hidden, and removes the program, its shortcuts and its settings.
+
+**Portable copy:** exit it from its tray menu, then delete its folder.
+
+**If Windows says at sign-in that it cannot find minimize-to-tray.exe,** the login task was left behind. Open PowerShell as administrator and run:
+
+```powershell
+schtasks /Delete /TN minimize-to-tray /F
+```
+
+**What can stay:** two small pictures in your temp folder and, for a portable copy, its settings. Once you no longer use any copy of the app, this removes them:
+
+```powershell
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LocalAppData\bilbospocketses\minimize-to-tray", 'HKCU:\Software\bilbospocketses\minimize-to-tray', "$env:TEMP\minimize-to-tray-app.png", "$env:TEMP\minimize-to-tray-app-update.ico"
+```
+
+Velopack, which installs and updates the app, also leaves its logs in `%LocalAppData%\velopack`. Other apps can use that folder too, so the command above leaves it alone.
+
 ## Usage
 
 Two ways to minimize the current window to the system tray:
@@ -141,8 +163,11 @@ Output (gitignored, in `dist/`):
 - `minimize-to-tray-win-Portable.zip` (portable archive)
 - `minimize-to-tray-<version>-full.nupkg` (Velopack release package)
 - `RELEASES`, `releases.win.json`, `assets.win.json` (Velopack feed manifests)
+- `AutoHotkey-<version>-source.zip` (the source of the AutoHotkey that is bundled)
 
 The release version lives in two places that must match: `$Version` in `build.ps1` and `APP_VERSION` in `minimize-to-tray.ahk`. The About box and the exe's file version both come from `APP_VERSION`. A release also needs a `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md`. The build stops if the compiled exe's version is not `$Version`, or if that CHANGELOG section is missing, so `.\build.ps1 -Version '1.0.X'` works only when `APP_VERSION` is also `1.0.X`.
+
+At the end `check-notices.ps1` looks into the packages. The build stops when a license text is missing in one of them, or when `THIRD-PARTY-NOTICES.md` does not name a part that is inside.
 
 Requirements:
 - Windows PowerShell 5.1+ (ships with Windows 10/11) or PowerShell 7+.
@@ -156,6 +181,8 @@ See [`dependencies/README.md`](dependencies/README.md) for what's vendored, vers
 ```
 minimize-to-tray.ahk    The script (AutoHotkey v2)
 build.ps1               Build chain: Ahk2Exe -> dotnet publish -> vpk pack
+check-notices.ps1       Checks the license texts in the packages, called by build.ps1
+THIRD-PARTY-NOTICES.md  The parts by others inside the app, with their licenses
 updater-helper/         .NET 10 Velopack update bridge (CLI: `check`, `download`, `apply`)
 dotnet-tools.json       Project-pinned vpk (Velopack CLI)
 assets/                 App icon (.ico, .png) + source materials
@@ -172,10 +199,12 @@ The `minimize-to-tray` source code is licensed under [MIT](LICENSE).
 
 ### Third-party attributions
 
-This project is built on top of [AutoHotkey](https://www.autohotkey.com/) ([github.com/AutoHotkey/AutoHotkey](https://github.com/AutoHotkey/AutoHotkey)), licensed under [GPL v2](dependencies/autohotkey/v2.0.35/LICENSE-AutoHotkey.txt). The AutoHotkey runtime is bundled into the compiled `minimize-to-tray.exe` (per Ahk2Exe's standard compilation model), so the executable is a combined work containing GPL-licensed components — distribution complies with GPL v2 terms.
+Three parts by others are inside the app: [AutoHotkey](https://www.autohotkey.com/), [Velopack](https://velopack.io) and the [.NET runtime](https://github.com/dotnet/dotnet). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names them and the smaller parts inside them, each with its version, its license and the place of its source.
 
-Build-time compilation uses [Ahk2Exe](https://github.com/AutoHotkey/Ahk2Exe), licensed under [WTFPL v2](dependencies/autohotkey/ahk2exe/v1.1.37.02a2/LICENSE-Ahk2Exe.txt). Ahk2Exe is used only at build time and is not bundled into the output.
+AutoHotkey is under the GNU General Public License: its own files under version 2 or later, one of them under version 3 or later. Both texts are in that file. The source of AutoHotkey is `AutoHotkey-2.0.35-source.zip`, beside the downloads of the [latest release](https://github.com/bilbospocketses/minimize-to-tray/releases/latest).
 
-Distribution + in-app updates are managed by [Velopack](https://velopack.io), licensed under [MIT](https://github.com/velopack/velopack/blob/master/LICENSE). The Velopack runtime stub is bundled into the installer + portable archive.
+The license texts are also in the folder of the program: `%LocalAppData%\minimize-to-tray\current` for the installed app, the folder `current` for the portable one.
 
-The `minimize-to-tray` MIT license applies to the original `minimize-to-tray.ahk` source and any other original code in this repository.
+[Ahk2Exe](https://github.com/AutoHotkey/Ahk2Exe) only builds the app and is not inside it; see [`dependencies/README.md`](dependencies/README.md).
+
+The MIT license of minimize-to-tray covers the script and all other original code in this repository.

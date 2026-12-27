@@ -62,7 +62,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.39"      ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.40"      ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -74,6 +74,7 @@ global UpdateVersion    := ""            ; the new version string from the helpe
 global UpdateNotes      := ""            ; release notes for UpdateVersion, from updater-helper check
 global pulsePhase       := 0.0           ; phase angle for the About dialog's pulsing dot animation
 global appImagePath     := ""            ; resolved at script init - source file in dev, %TEMP% in compiled
+global appUpdateIconPath := ""           ; the same for the tray icon with the update dot
 
 ; Run-on-login state. The in-process global is the source of truth so dev-mode
 ; toggles persist within a session without writing the registry (raw .ahk
@@ -106,6 +107,13 @@ global aboutThemePill    := 0           ; About-dialog theme-toggle pill backgro
 global aboutThemeSun     := 0           ; sun glyph cell inside the pill (or 0 when closed)
 global aboutThemeMoon    := 0           ; moon glyph cell inside the pill (or 0 when closed)
 global aboutControlRefs  := ""          ; Map(role -> Gui.Control) populated in ShowAbout
+
+; Dialog handles and what belongs to them. They get their first values up here because Initialize()
+; can already show a dialog, whose messages reach functions that read them.
+global aboutGui          := 0           ; About dialog (or 0 when closed)
+global aboutDot          := 0           ; its update-available dot, for the pulse timer (or 0 when there is none)
+global pulseTimer        := 0           ; the function that makes the dot pulse (or 0 when it does not run)
+global updateGui         := 0           ; the update-notification modal Gui (or 0 when closed)
 
 ; App-scoped registry key. Values stored here:
 ;   FirstRunPending  (REG_DWORD)  v1.0.2: signals "show About on first launch after install"
@@ -342,6 +350,7 @@ Initialize() {
 
     ; Register handler for tray callback message (WM_TRAYCALLBACK = 0x0401).
     OnMessage(WM_TRAYCALLBACK, OnTrayMessage)
+    OnMessage(0x004E, OnCheckboxDrawn)      ; WM_NOTIFY. Not a control's OnNotify: that does not come while the tray menu is open
 
     ; Register TaskbarCreated so we re-add tray icons when explorer (re)creates
     ; the notification area — covers the logon race (task fires before explorer
@@ -959,12 +968,6 @@ SetTheme(target, *) {
 ;==============================================================================
 ; About menu - custom Gui with pulsing blue update-available dot
 ;==============================================================================
-; A global handle so the pulse timer can reach the live Gui control.
-global aboutGui    := 0
-global aboutDot    := 0
-global pulseTimer  := 0
-global updateGui   := 0   ; the update-notification modal Gui (or 0 when closed)
-
 EnsureGdiplus() {
     ; One-time GDI+ startup for the process. The token is intentionally never
     ; released - GDI+ lives for the app's lifetime.
@@ -1525,7 +1528,9 @@ ShowUpdateDialog() {
         return
     }
 
-    updateGui := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "Update available")
+    ; Others may ask for these while the dialog is built, so updateGui gets it with them.
+    dialog := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "Update available")
+        , dialog.txtTitle := 0, dialog.txtWhat := 0, dialog.edNotes := 0, updateGui := dialog
     updateGui.OnEvent("Close",  (*) => CloseUpdateDialog())
     updateGui.OnEvent("Escape", (*) => CloseUpdateDialog())
     updateGui.MarginX := 18
@@ -3152,7 +3157,9 @@ ShowRescueDialog(survivors) {
     ; output of RescueOrphanedWindows.
     global rescueGui, themeState
 
-    rescueGui := Gui("+Resize +MinSize640x280", "Restore hidden windows")
+    ; Others may ask for these while the dialog is built, so rescueGui gets it with them.
+    dialog := Gui("+Resize +MinSize640x280", "Restore hidden windows")
+        , dialog.entries := survivors, dialog.txtIntro := 0, dialog.lv := 0, rescueGui := dialog
     rescueGui.OnEvent("Close", OnRescueCancel)
     rescueGui.OnEvent("Escape", OnRescueCancel)
     rescueGui.MarginX := 14
@@ -3402,10 +3409,11 @@ CloseRescue() {
 ;
 ; Modern Win11 path: SetPreferredAppMode + AllowDarkModeForWindow + SetWindowTheme.
 ; This is the same engine File Explorer / Settings / Notepad++ / ShareX use to dark-
-; theme native controls (buttons, ListView, checkbox, scrollbars). No painting; the
-; OS handles the rendering, hover/pressed states, focus ring, and accessibility tree
-; integration. Private uxtheme ordinals are technically undocumented but have been
-; stable since Win10 1809 (Oct 2018); Windows itself relies on them.
+; theme native controls (buttons, ListView, checkbox, scrollbars). No painting, except
+; the labels of checkboxes in the dark theme (see OnCheckboxDrawn); the OS handles the
+; rendering, hover/pressed states, focus ring, and accessibility tree integration.
+; Private uxtheme ordinals are technically undocumented but have been stable since
+; Win10 1809 (Oct 2018); Windows itself relies on them.
 ;
 ; Ordinals reference (uxtheme.dll):
 ;   #132 ShouldAppsUseDarkMode (returns BOOL)
@@ -3477,6 +3485,40 @@ ApplyDarkModeToGui(guiObj, themeStateLocal) {
     try DllCall("InvalidateRect", "Ptr", guiObj.Hwnd, "Ptr", 0, "Int", true)
 }
 
+OnCheckboxDrawn(wParam, lParam, msg, hwnd) {
+    ; Windows draws the label of a themed checkbox in black, whatever color the control is given. So in the dark
+    ; theme it is drawn once more over that one, in the color of the palette, as soon as Windows has drawn the
+    ; checkbox (NM_CUSTOMDRAW). Everything else about the control stays as it is.
+    static NM_CUSTOMDRAW := -12, CDDS_PREPAINT := 1, CDDS_POSTPAINT := 2, CDRF_NOTIFYPOSTPAINT := 0x10
+    static BP_CHECKBOX := 3, CBS_UNCHECKEDNORMAL := 1, TS_DRAW := 2, WM_GETFONT := 0x31
+    global aboutGui, themeState
+    Critical(-1)        ; no message in between: a checkbox that is drawn while this runs would not come here
+    if (!aboutGui || themeState != "dark" || NumGet(lParam, 16, "Int") != NM_CUSTOMDRAW)
+        return
+    ctrl := GuiCtrlFromHwnd(NumGet(lParam, "Ptr"))
+    if (!ctrl || ctrl.Type != "CheckBox")
+        return
+    stage := NumGet(lParam, 24, "UInt")         ; NMCUSTOMDRAW (x64 layout)
+    if (stage == CDDS_PREPAINT)
+        return CDRF_NOTIFYPOSTPAINT             ; tell me when it is drawn
+    if (stage != CDDS_POSTPAINT || !(theme := DllCall("uxtheme\GetWindowTheme", "Ptr", ctrl.Hwnd, "Ptr")))
+        return
+    hdc := NumGet(lParam, 32, "Ptr"), rect := Buffer(16, 0), box := Buffer(8, 0), zero := Buffer(8, 0)
+    if (DllCall("uxtheme\GetThemePartSize", "Ptr", theme, "Ptr", hdc, "Int", BP_CHECKBOX, "Int", CBS_UNCHECKEDNORMAL, "Ptr", 0, "Int", TS_DRAW, "Ptr", box))
+        return
+    color := Integer("0x" GetThemePalette(themeState).checkbox)
+    saved := DllCall("SaveDC", "Ptr", hdc)
+    DllCall("SelectObject", "Ptr", hdc, "Ptr", DllCall("SendMessageW", "Ptr", ctrl.Hwnd, "UInt", WM_GETFONT, "Ptr", 0, "Ptr", 0, "Ptr"))
+    if (DllCall("GetTextExtentPoint32W", "Ptr", hdc, "Str", "0", "Int", 1, "Ptr", zero)) {
+        DllCall("GetClientRect", "Ptr", ctrl.Hwnd, "Ptr", rect)
+        NumPut("Int", NumGet(box, "Int") + NumGet(zero, "Int") // 2, rect)      ; Windows leaves half a "0" between the box and the label
+        DllCall("SetBkMode", "Ptr", hdc, "Int", 1)              ; TRANSPARENT
+        DllCall("SetTextColor", "Ptr", hdc, "UInt", (color & 0xFF) << 16 | color & 0xFF00 | color >> 16)   ; 0xBBGGRR
+        DllCall("DrawTextW", "Ptr", hdc, "Str", ctrl.Text, "Int", -1, "Ptr", rect, "UInt", 0x24)            ; DT_SINGLELINE | DT_VCENTER
+    }
+    DllCall("RestoreDC", "Ptr", hdc, "Int", saved)
+}
+
 ;==============================================================================
 ; v1.0.7 exit flow - confirmation dialog when tray-managed windows exist
 ;==============================================================================
@@ -3504,7 +3546,9 @@ ConfirmExitFromMenu(*) {
         return
     }
 
-    exitGui := Gui("+AlwaysOnTop +MinSize460x180", "Exit minimize-to-tray")
+    ; Others may ask for these while the dialog is built, so exitGui gets it with them.
+    dialog := Gui("+AlwaysOnTop +MinSize460x180", "Exit minimize-to-tray")
+        , dialog.txtCount := 0, dialog.txtBody := 0, exitGui := dialog
     exitGui.OnEvent("Close",  (*) => CloseExitDialog())
     exitGui.OnEvent("Escape", (*) => CloseExitDialog())
     exitGui.MarginX := 18
