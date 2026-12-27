@@ -89,6 +89,8 @@ T_RunAll() {
         Test_FailedRestartAsAdministratorLeavesTheLoginTask,
         Test_TurnedOnTakesOverTheTaskOfAnotherCopy,
         Test_OnlyAClickPassesTheWordForTheLoginTask,
+        Test_InstallingLeavesTheTaskOfAnotherAccount,
+        Test_OldRunValueLeavesTheTaskOfAnotherAccount,
         Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
@@ -1800,6 +1802,57 @@ Test_OnlyAClickPassesTheWordForTheLoginTask() {
         started := command
         A_LastError := 1223
         throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
+Test_InstallingLeavesTheTaskOfAnotherAccount() {
+    ; The first install makes the login task with MakeLoginTask(). The tasks and the making are played.
+    made := ""
+    for row in [["no task", 0, "0", 1], ["this account's task", { account: UserSid(), program: A_AhkPath }, "0", 1]
+        , ["another account's task", { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }, "", 0]] {
+        task := row[2], made := ""
+        answer := MakeLoginTask(Make, (*) => task)
+        Eq(made "|" (answer ? 1 : 0), row[3] "|" row[4], "task made with these rights, and answer, " row[1])
+    }
+    ; The hook ends the program, so look for it in the source.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(RegExMatch(code, 's)\n    if \(arg = "--veloapp-install"\) \{.*?\n    \}', &hook), "test setup: no install hook")
+    Check(hook && InStr(hook[0], "`n            try MakeLoginTask()`n"), "the install hook does not make the task with MakeLoginTask()")
+    Check(hook && !InStr(hook[0], "CreateOrUpdateScheduledTask"), "the install hook makes the task without a look at whose it is")
+
+    Make(elevated) {
+        made .= elevated
+        return true
+    }
+}
+Test_OldRunValueLeavesTheTaskOfAnotherAccount() {
+    ; Versions before 1.0.8 started the app at login with a value in the Run key. The tasks and the making are played, the
+    ; value is in a registry key of the tests.
+    global RUN_REG_KEY
+    appKey := RUN_REG_KEY, asked := 0, accepts := false, mine := { account: UserSid(), program: A_AhkPath }
+    RUN_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["no task", "C:\old.exe", 0, true, "1 gone"], ["this account's task", "C:\old.exe", mine, true, "1 gone"]
+            , ["no task, refused", "C:\old.exe", 0, false, "1 C:\old.exe"]
+            , ["another account's task", "C:\old.exe", { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }, true, "0 C:\old.exe"]
+            , ["no old value", "", 0, true, "0 gone"]] {
+            try RegDeleteKey(RUN_REG_KEY)
+            if (row[2] != "")
+                RegWrite(row[2], "REG_SZ", RUN_REG_KEY, RUN_REG_VALUE)
+            task := row[3], accepts := row[4], asked := 0
+            MoveRunValueToLoginTask(Make, (*) => task)
+            Eq(asked " " RegRead(RUN_REG_KEY, RUN_REG_VALUE, "gone"), row[5], "changes tried and old value, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(RUN_REG_KEY)
+        RUN_REG_KEY := appKey
+    }
+    ; Only the packed app does it at its start, so look for that in the source.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(InStr(code, "`n    if (A_IsCompiled)`n        MoveRunValueToLoginTask()`n"), "the start does not call MoveRunValueToLoginTask()")
+
+    Make(*) {
+        asked++
+        return accepts
     }
 }
 Test_LoginTaskNamesTheAccountOfTheUser() {

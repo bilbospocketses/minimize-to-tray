@@ -196,7 +196,7 @@ for arg in A_Args {
         ; Running Setup again over an install fires this hook too: a stored theme means
         ; the user already has settings, which stay as they are.
         if (ReadRegistryTheme() == "") {
-            CreateOrUpdateScheduledTask(0)
+            try MakeLoginTask()
             try RegWrite(ReadWindowsAppsTheme(), "REG_SZ", APP_REG_KEY, APP_THEME_REG_VALUE)
             try RegWrite(1, "REG_DWORD", APP_REG_KEY, FIRST_RUN_PENDING_REG_VALUE)
         }
@@ -444,18 +444,11 @@ Initialize() {
         svc.GetFolder("\").DeleteTask("minimize-to-tray-relaunch", 0)
     }
 
-    ; v1.0.8: migrate Run-on-login from HKCU\...\Run registry key to scheduled task.
-    ; If the old registry value exists, create an equivalent task and delete the key.
-    global runOnLoginState, RUN_REG_KEY, RUN_REG_VALUE
-    if (A_IsCompiled) {
-        try {
-            val := RegRead(RUN_REG_KEY, RUN_REG_VALUE)
-            if (val != "" && CreateOrUpdateScheduledTask(0))
-                try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
-        }
-    }
+    if (A_IsCompiled)
+        MoveRunValueToLoginTask()
 
     ; Seed Run-on-login state from the scheduled task and sync UI
+    global runOnLoginState
     runOnLoginState := ReadRunOnLoginState()
     UpdateRunOnLoginUI()
 
@@ -616,7 +609,7 @@ FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, t
     if (!compiled || !IsRunOnLoginEnabled())
         return
     task := there()
-    if (task && !IsPersonsTask(task))
+    if (IsOthersTask(task))
         return
     elevated := runAsAdminState && isAdmin
     isOther := isClick && elevated && task && task.program != "" && task.program != A_ScriptFullPath
@@ -628,6 +621,24 @@ FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, t
         NotifyTaskFailed(true)
     } else if (isOther) {
         NotifyTaskFailed()
+    }
+}
+
+MakeLoginTask(make := CreateOrUpdateScheduledTask, there := LoginTaskThere) {
+    ; Makes the login task where nobody has clicked: at the first install, and for an old Run value. Another person's task
+    ; is left alone. Returns whether the task was made.
+    return !IsOthersTask(there()) && make(0)
+}
+
+MoveRunValueToLoginTask(make := CreateOrUpdateScheduledTask, there := LoginTaskThere) {
+    ; v1.0.8: migrate Run-on-login from HKCU\...\Run registry key to scheduled task.
+    ; If the old registry value exists, create an equivalent task and delete the value. Without the
+    ; task the value stays: it still starts the app at login.
+    global RUN_REG_KEY, RUN_REG_VALUE
+    try {
+        val := RegRead(RUN_REG_KEY, RUN_REG_VALUE)
+        if (val != "" && MakeLoginTask(make, there))
+            try RegDelete(RUN_REG_KEY, RUN_REG_VALUE)
     }
 }
 
@@ -704,7 +715,7 @@ SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := Cre
     runAsAdminState := enabled ? 1 : 0
     if (compiled) {
         try RegWrite(runAsAdminState, "REG_DWORD", APP_REG_KEY, APP_RUNAS_REG_VALUE)
-        if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && (!(task := there()) || IsPersonsTask(task)) && !make(runAsAdminState))
+        if (changeTask && (elevated || !enabled) && IsRunOnLoginEnabled() && !IsOthersTask(there()) && !make(runAsAdminState))
             NotifyTaskFailed()
     }
     UpdateRunAsAdminUI()
@@ -880,6 +891,8 @@ IsPersonsTask(task, sid := UserSid()) {
     try return (RegExMatch(task.account, "^S-1-") ? task.account : LookupSid(task.account)) = sid
     return false        ; an account that Windows does not know is another person's
 }
+
+IsOthersTask(task) => task && !IsPersonsTask(task)      ; task: 0 when there is none, or when Windows does not say
 
 LoginTaskIsDead(task := LoginTaskThere()) {
     ; Whether it is this person's and starts a program that is gone. With administrator rights the app sees the tasks of
