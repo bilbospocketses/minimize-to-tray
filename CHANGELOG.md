@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.41] - 2026-12-27
+
 ### Fixed
 - **"Run on login" no longer shows as on when it starts a copy that is gone.** When Windows does not let the app repair that, a notification says so and what to do. The same holds when you turn it on and Windows refuses.
 - **With administrator rights, the app no longer takes over the login task of another Windows account because that account's copy looks gone.**
