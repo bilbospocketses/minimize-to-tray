@@ -472,8 +472,6 @@ Initialize() {
             ExitApp
         }
     }
-    if (A_IsCompiled && IsRunOnLoginEnabled() && LoginTaskNeedsUpdate(runAsAdminState && A_IsAdmin))
-        CreateOrUpdateScheduledTask(runAsAdminState)
 
     ; Seed theme state. Compiled installs are seeded by --veloapp-install; existing
     ; pre-v1.0.3 users get a one-time seed from the Windows Apps theme on first run.
@@ -535,11 +533,15 @@ Initialize() {
 
     ; --- Tray-icon-loss telemetry + self-heal (see TRAY-ICON-LOSS section) ---
     DiagInit()
+    FollowLoginTask()       ; not before: a refusal goes into the log
 
     ; updater-helper.exe starts the app with this when it could not install the update for which
-    ; the app had closed.
+    ; the app had closed. The reason is in the answer file.
     if (HasArg("/updatefailed")) {
-        DiagLog("UPDATE failed: it could not be installed, this is still version " APP_VERSION)
+        reason := ""
+        try reason := OneLine(ParseHelperResult(FileRead(ApplyAnswerFile(), "UTF-8")).text)
+        try FileDelete(ApplyAnswerFile())
+        DiagLog("UPDATE failed: it could not be installed, this is still version " APP_VERSION (reason == "" ? "" : ": " reason))
         TrayTip("The update could not be installed. This is still version " APP_VERSION ".", "minimize-to-tray", "Icon!")
     }
 }
@@ -556,8 +558,8 @@ IsRunOnLoginEnabled() {
     return runOnLoginState
 }
 
-ReadRunOnLoginState() {
-    if (!A_IsCompiled)
+ReadRunOnLoginState(compiled := A_IsCompiled) {
+    if (!compiled)
         return 0
     return IsScheduledTaskPresent() ? 1 : 0
 }
@@ -584,23 +586,37 @@ ReadWindowsAppsTheme() {
     }
 }
 
-SetRunOnLogin(enabled) {
+SetRunOnLogin(enabled, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask) {
     global runOnLoginState
     runOnLoginState := enabled ? 1 : 0
-    if (A_IsCompiled) {
-        if (enabled)
-            CreateOrUpdateScheduledTask(IsRunAsAdminEnabled())
-        else
-            DeleteScheduledTask()
+    if (compiled) {
+        refused := enabled && !make(IsRunAsAdminEnabled())
+        if (!enabled)
+            DeleteScheduledTask(compiled)
         ; Show what Windows actually has, not what was asked for: a task made while running
-        ; as administrator cannot be removed by a normal instance, for example.
-        actual := ReadRunOnLoginState()
-        if (actual != runOnLoginState) {
-            runOnLoginState := actual
-            NotifyTaskFailed()
+        ; as administrator cannot be removed by a normal instance, for example. After a refusal
+        ; the task that is there starts another copy, or nothing any more.
+        actual := ReadRunOnLoginState(compiled)
+        if (refused || actual != runOnLoginState) {
+            isDead := refused && LoginTaskIsDead()
+            runOnLoginState := isDead ? 0 : actual
+            NotifyTaskFailed(isDead)
         }
     }
     UpdateRunOnLoginUI()
+}
+
+FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, there := LoginTaskThere) {
+    ; What becomes of the login task at the start. When it starts a program that is gone and Windows does not let this
+    ; copy take it over, nothing starts at login: the switch shows that, and the person is told.
+    global runOnLoginState, runAsAdminState
+    if (!compiled || !IsRunOnLoginEnabled() || !LoginTaskNeedsUpdate(runAsAdminState && A_IsAdmin, there) || make(runAsAdminState))
+        return
+    if (LoginTaskIsDead(there())) {
+        runOnLoginState := 0
+        UpdateRunOnLoginUI()
+        NotifyTaskFailed(true)
+    }
 }
 
 UpdateRunOnLoginUI() {
@@ -621,11 +637,23 @@ UpdateRunOnLoginUI() {
     }
 }
 
-NotifyTaskFailed() {
-    TrayTip("Windows did not allow the Run on login task to be changed."
-          . (A_IsAdmin ? "" : "`nTurn on Run as Administrator, change it, then turn that off again.")
-          , "minimize-to-tray", "Icon!")
+NotifyTaskFailed(isDead := false) {
+    ; isDead: the task that stays starts a program that is gone. Run as Administrator then takes it over at the start.
+    if (isDead)
+        NotifyPerson("Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
+              . (A_IsAdmin ? "" : "`nTo repair it, turn on Run as Administrator. You can turn that off again afterwards."))
+    else
+        NotifyPerson("Windows did not allow the Run on login task to be changed."
+              . (A_IsAdmin ? "" : "`nTurn on Run as Administrator, change it, then turn that off again."))
 }
+
+NotifyPerson(text) {
+    ; A tray notification, which shows 255 characters at the most. The log keeps what was said.
+    DiagLog("TOLD " OneLine(text))
+    TrayTip(text, "minimize-to-tray", "Icon!")
+}
+
+OneLine(text) => Trim(RegExReplace(text, "\R+", " "))
 
 ToggleRunOnLoginFromMenu(*) {
     SetRunOnLogin(!IsRunOnLoginEnabled())
@@ -700,27 +728,34 @@ HasArg(name) {
     return false
 }
 
-RelaunchElevated() {
+RelaunchElevated(start := Run) {
     global cleanupRestoreOnExit
     cleanupRestoreOnExit := false
     try {
-        Run('*RunAs "' A_ScriptFullPath '" /elevating')
+        start('*RunAs "' A_ScriptFullPath '" /elevating')
         ExitApp
-    } catch {
+    } catch as e {
+        code := A_LastError     ; the error of Run() has Windows' text (Extra), but not its number
         cleanupRestoreOnExit := true
         SetRunAsAdmin(0)
+        if (code == 1223)       ; a No to Windows' question
+            return
+        DiagLog("ADMIN could not restart as administrator: error " code ", " OneLine(e.Extra))
+        NotifyPerson("Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again.")
     }
 }
 
-RelaunchNonElevated() {
+RelaunchNonElevated(start := Run) {
     global cleanupRestoreOnExit
     cleanupRestoreOnExit := false
     try {
-        Run('explorer.exe "' A_ScriptFullPath '"')
+        start('explorer.exe "' A_ScriptFullPath '"')
         ExitApp
-    } catch {
+    } catch as e {
         cleanupRestoreOnExit := true
         SetRunAsAdmin(1)
+        DiagLog("ADMIN could not restart with normal rights: " OneLine(e.Extra))
+        NotifyPerson("Run as Administrator could not be turned off, because minimize-to-tray could not restart with normal rights. It is still on. Please try again.")
     }
 }
 
@@ -732,10 +767,10 @@ RelaunchNonElevated() {
 ; is TASK_RUNLEVEL_HIGHEST when Run as Administrator is enabled, otherwise
 ; TASK_RUNLEVEL_LUA (standard user).
 
-CreateOrUpdateScheduledTask(elevated := 0) {
+CreateOrUpdateScheduledTask(elevated := 0, compiled := A_IsCompiled) {
     ; Returns true when the task was registered (or in dev mode, where there is none).
     global SCHED_TASK_NAME
-    if (!A_IsCompiled)
+    if (!compiled)
         return true
     ; Only an elevated process may register a HIGHEST task. Otherwise register a normal one:
     ; the app starts at login, sees the preference and asks for elevation itself.
@@ -767,7 +802,8 @@ CreateOrUpdateScheduledTask(elevated := 0) {
         s.ExecutionTimeLimit := "PT30S"
         root.RegisterTaskDefinition(SCHED_TASK_NAME, td, 6, "", "", 3)
         return true
-    }
+    } catch as e
+        DiagLog("LOGIN the login task could not be changed: " OneLine(e.Message))
     return false
 }
 
@@ -777,40 +813,71 @@ UserSid() {
     info := Buffer(256, 0)      ; TOKEN_USER. -4 = GetCurrentProcessToken(), which needs no closing
     if (!DllCall("advapi32\GetTokenInformation", "Ptr", -4, "Int", 1, "Ptr", info, "UInt", info.Size, "UInt*", &size := 0))
         throw OSError()
-    if (!DllCall("advapi32\ConvertSidToStringSidW", "Ptr", NumGet(info, 0, "Ptr"), "Ptr*", &text := 0))
-        throw OSError()
-    sid := StrGet(text, "UTF-16")
-    DllCall("LocalFree", "Ptr", text)
-    return sid
+    return SidText(NumGet(info, 0, "Ptr"))
 }
 
-DeleteScheduledTask() {
+SidText(sid) {
+    if (!DllCall("advapi32\ConvertSidToStringSidW", "Ptr", sid, "Ptr*", &text := 0))
+        throw OSError()
+    said := StrGet(text, "UTF-16")
+    DllCall("LocalFree", "Ptr", text)
+    return said
+}
+
+LookupSid(account) {
+    sid := Buffer(68), place := Buffer(512)     ; the longest SID there is, and a domain's name
+    if (!DllCall("advapi32\LookupAccountNameW", "Ptr", 0, "Str", account, "Ptr", sid, "UInt*", 68, "Ptr", place, "UInt*", 256, "Int*", &kind := 0))
+        throw OSError()
+    if (kind != 1)              ; SidTypeUser: not a group or a computer of that name
+        throw OSError(1332)     ; ERROR_NONE_MAPPED
+    return SidText(sid.Ptr)
+}
+
+DeleteScheduledTask(compiled := A_IsCompiled) {
     global SCHED_TASK_NAME
-    if (!A_IsCompiled)
+    if (!compiled)
         return
     try {
         svc := ComObject("Schedule.Service")
         svc.Connect()
         root := svc.GetFolder("\")
         root.DeleteTask(SCHED_TASK_NAME, 0)
-    }
+    } catch as e
+        DiagLog("LOGIN the login task could not be removed: " OneLine(e.Message))
 }
 
-LoginTaskNeedsUpdate(elevated) {
-    ; The login task belongs to the copy of the app it starts. This copy takes it over only when
-    ; that program no longer exists (a portable build that was moved or replaced), and raises its
-    ; own task to elevated once it runs elevated itself.
+LoginTaskThere() {
+    ; The login task that Windows has, or 0 when there is none or Windows does not say.
     global SCHED_TASK_NAME
-    program := ""
     try {
         svc := ComObject("Schedule.Service")
         svc.Connect()
-        action := svc.GetFolder("\").GetTask(SCHED_TASK_NAME).Definition.Actions.Item[1]
-        if RegExMatch(action.Arguments, '"([^"]+)"\s*$', &m)
-            program := m[1]
+        task := svc.GetFolder("\").GetTask(SCHED_TASK_NAME)
+        there := { account: RegExMatch(task.Xml, "s)<Principal\b.*?<UserId>([^<]+)", &m) ? m[1] : "", program: "" }     ; account: a SID, or a name
+        try there.program := RegExMatch(task.Definition.Actions.Item[1].Arguments, '"([^"]+)"\s*$', &m) ? m[1] : ""
+        return there
     }
-    if (program != "" && program != A_ScriptFullPath)
-        return !FileExist(program)
+    return 0
+}
+
+IsPersonsTask(task, sid := UserSid()) {
+    try return (RegExMatch(task.account, "^S-1-") ? task.account : LookupSid(task.account)) = sid
+    return false        ; an account that Windows does not know is another person's
+}
+
+LoginTaskIsDead(task := LoginTaskThere()) {
+    ; Whether it is this person's and starts a program that is gone. With administrator rights the app sees the tasks of
+    ; other people, too, and their programs can just be out of this account's sight.
+    return task && task.program != "" && !FileExist(task.program) && IsPersonsTask(task)
+}
+
+LoginTaskNeedsUpdate(elevated, there := LoginTaskThere) {
+    ; The login task belongs to the copy of the app it starts. This copy takes it over only when
+    ; that program no longer exists (a portable build that was moved or replaced) and the task is this
+    ; person's, and raises its own task to elevated once it runs elevated itself.
+    task := there()
+    if (task && task.program != "" && task.program != A_ScriptFullPath)
+        return LoginTaskIsDead(task)
     return elevated
 }
 
@@ -1390,30 +1457,33 @@ CheckForUpdateAsync() {
     ; Only check when running as compiled exe inside a Velopack install
     if (!A_IsCompiled)
         return
-    if (!RunUpdateHelper("check", "", OnUpdateChecked))
-        DiagLog("UPDATE-CHECK failed: updater-helper.exe is missing or did not start")
+    RunUpdateHelper("check", "", OnUpdateChecked)
 }
 
 RunUpdateHelper(command, extraArgs, onDone) {
     ; Run updater-helper.exe without waiting for it. onDone gets { status, version, text } once
     ; it has exited (the statuses are listed at the top of updater-helper/Program.cs). Waiting
     ; here instead would freeze every hotkey, tray click and middle-click for as long as the
-    ; network takes. Returns false when the helper is missing or will not start. A command
-    ; that is still running is not started again: its answer serves this request too.
+    ; network takes. Returns false when the helper is missing or will not start; the log says why.
+    ; A command that is still running is not started again: its answer serves this request too.
     global APP_DATA_DIR
     static running := Map()
     helperPath := A_ScriptDir "\updater-helper.exe"
     if (running.Has(command))
         return true
-    if (!FileExist(helperPath))
+    if (!FileExist(helperPath)) {
+        DiagLog("UPDATE-" StrUpper(command) " failed: updater-helper.exe is not there")
         return false
+    }
     resultFile := APP_DATA_DIR "\update-" command "-" ProcessExist() ".txt"     ; another copy of the app has its own
     try DirCreate(APP_DATA_DIR)     ; uninstalling another copy of the app removes it
     try FileDelete(resultFile)
     try
         Run(Format('"{1}" {2} "{3}" {4}', helperPath, command, resultFile, extraArgs), , "Hide", &pid)
-    catch
+    catch as e {
+        DiagLog("UPDATE-" StrUpper(command) " failed: updater-helper.exe did not start: " OneLine(e.Extra))
         return false
+    }
     running[command] := true
     SetTimer(Poll, 250)
     return true
@@ -1636,9 +1706,9 @@ OnUpdateDownloaded(result) {
         return      ; closed with Later while downloading: do not restart the app unasked
     if (result.status == "ok") {
         try
-            Run(Format('"{1}" apply {2}', A_ScriptDir "\updater-helper.exe", ProcessExist()), , "Hide")
+            StartInstalling()
         catch as e {
-            UpdateFailed("The update was downloaded, but could not be installed.", e.Message)
+            UpdateFailed("The update was downloaded, but could not be installed.", e.Message (e.Extra == "" ? "" : "`n`nWindows says: " Trim(e.Extra, " `t`r`n")))
             return
         }
         ExitApp()
@@ -1658,8 +1728,18 @@ OnUpdateDownloaded(result) {
                : result.text != "" ? result.text : "The update helper ended without an answer.")
 }
 
+StartInstalling() {
+    ; The helper waits until this program has ended. When it cannot install the update, it writes the reason into the answer file.
+    try FileDelete(ApplyAnswerFile())
+    Run(Format('"{1}" apply {2} "{3}"', A_ScriptDir "\updater-helper.exe", ProcessExist(), ApplyAnswerFile()), , "Hide")
+}
+
+; One name for every start: the copy that reads it is another process than the one that asked.
+ApplyAnswerFile() => APP_DATA_DIR "\update-apply.txt"
+
 UpdateFailed(what, why) {
     global updateGui
+    DiagLog("UPDATE failed: " OneLine(what " " why))
     updateGui.btnUpdate.Text := "&Update now"
     updateGui.btnUpdate.Enabled := true
     MsgBox(what " minimize-to-tray keeps running as it is.`n`n" why
@@ -1910,7 +1990,7 @@ DumpActiveWindow() {
     ; Build the dump.
     out := "minimize-to-tray diagnostic`r`n"
          . "==========================================`r`n"
-         . "Captured:        " FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ") "`r`n"
+         . "Captured:        " IsoUtc(A_NowUTC) "`r`n"
          . "App version:     " APP_VERSION "`r`n"
          . "OS:              " A_OSVersion "`r`n"
          . "`r`n"
@@ -2562,7 +2642,9 @@ DiagLog(msg) {
         if (FileExist(DIAG_LOG_FILE) && FileGetSize(DIAG_LOG_FILE) > 1048576)
             FileMove(DIAG_LOG_FILE, RegExReplace(DIAG_LOG_FILE, "i)\.log$", ".prev.log"), true)
     }
-    try FileAppend(FormatTime(A_Now, "yyyy-MM-dd HH:mm:ss") "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
+    ; Local time, by the digits: FormatTime would write it in the calendar chosen in Windows (see IsoUtc).
+    stamp := RegExReplace(A_Now, "^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$", "$1-$2-$3 $4:$5:$6")
+    try FileAppend(stamp "  " msg "`n", DIAG_LOG_FILE, "UTF-8")
 }
 
 DiagProbeIconExists(hWnd, uid) {
@@ -2812,7 +2894,7 @@ LogRescue(message) {
         return
     try {
         clean := StrReplace(StrReplace(message, "`r", ""), "`n", " ")
-        line  := FormatTime(A_NowUTC, "yyyy-MM-ddTHH:mm:ssZ") " " clean "`n"
+        line  := IsoUtc(A_NowUTC) " " clean "`n"
         FileAppend(line, RESCUE_LOG_FILE, "UTF-8")
     }
 }
