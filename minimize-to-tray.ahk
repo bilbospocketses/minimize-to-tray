@@ -1527,7 +1527,9 @@ ShowUpdateDialog() {
         return
     }
 
-    updateGui := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "Update available")
+    ; Others may ask for these while the dialog is built, so updateGui gets it with them.
+    dialog := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", "Update available")
+        , dialog.txtTitle := 0, dialog.txtWhat := 0, dialog.edNotes := 0, updateGui := dialog
     updateGui.OnEvent("Close",  (*) => CloseUpdateDialog())
     updateGui.OnEvent("Escape", (*) => CloseUpdateDialog())
     updateGui.MarginX := 18
@@ -3154,7 +3156,9 @@ ShowRescueDialog(survivors) {
     ; output of RescueOrphanedWindows.
     global rescueGui, themeState
 
-    rescueGui := Gui("+Resize +MinSize640x280", "Restore hidden windows")
+    ; Others may ask for these while the dialog is built, so rescueGui gets it with them.
+    dialog := Gui("+Resize +MinSize640x280", "Restore hidden windows")
+        , dialog.entries := survivors, dialog.txtIntro := 0, dialog.lv := 0, rescueGui := dialog
     rescueGui.OnEvent("Close", OnRescueCancel)
     rescueGui.OnEvent("Escape", OnRescueCancel)
     rescueGui.MarginX := 14
@@ -3541,7 +3545,9 @@ ConfirmExitFromMenu(*) {
         return
     }
 
-    exitGui := Gui("+AlwaysOnTop +MinSize460x180", "Exit minimize-to-tray")
+    ; Others may ask for these while the dialog is built, so exitGui gets it with them.
+    dialog := Gui("+AlwaysOnTop +MinSize460x180", "Exit minimize-to-tray")
+        , dialog.txtCount := 0, dialog.txtBody := 0, exitGui := dialog
     exitGui.OnEvent("Close",  (*) => CloseExitDialog())
     exitGui.OnEvent("Escape", (*) => CloseExitDialog())
     exitGui.MarginX := 18

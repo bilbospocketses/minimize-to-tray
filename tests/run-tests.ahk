@@ -96,6 +96,7 @@ T_RunAll() {
         Test_AboutOpensWithADamagedImage,
         Test_AboutLabelsCanBeReadInBothThemes,
         Test_ThemeSwitchReachesEveryOpenDialog,
+        Test_DialogsAnswerWhileTheyAreBuilt,
         Test_ThemePillTooltips,
         Test_DarkModeFunctionsAreFound,
         Test_DarkModeValueFitsTheWindowsBuild,
@@ -2057,6 +2058,83 @@ Test_ThemeSwitchReachesEveryOpenDialog() {
     CloseRescue()
     CloseUpdateDialog()
     CloseExitDialog()
+}
+Test_DialogsAnswerWhileTheyAreBuilt() {
+    ; A click in the tray menu can come in the middle of it: "Exit" asks how many windows wait in the
+    ; rescue dialog, and a change of the theme goes through every dialog there is. Here the building itself
+    ; asks: the list of windows when its length is read for the dialog's text, and in the other two dialogs
+    ; the first font that is set.
+    global UpdateVersion := "9.9.9"
+    waiting := "", themed := "", putBack := ""
+    survivors := T_AskedList()
+    survivors.Push(T_Record(5), T_Record(6))
+    for entry in survivors
+        entry.hiddenAt := "2026-12-25T01:02:03Z"
+    survivors.onLength := AskRescue
+    w := Victim("plain", 100, 100, "mtt while built")
+    HideAndStash(w[1])
+    Eq(Tracked(), 1, "test setup: tracked windows")
+    try {
+        ShowRescueDialog(survivors)
+        Eq(waiting, 2, "rescue dialog: windows that wait in it, asked while it is built")
+        Eq(themed, "done", "rescue dialog: a change of the theme while it is built")
+        CloseRescue()
+
+        putBack := T_AtTheNextFont(() => themed := T_SaidBy(() => (ApplyThemeToUpdateDialog(), "done"))), themed := "not asked"
+        ShowUpdateDialog()
+        Eq(themed, "done", "update dialog: a change of the theme while it is built")
+        putBack()
+
+        if (Tracked()) {        ; without a window in the tray it would end this program
+            putBack := T_AtTheNextFont(() => themed := T_SaidBy(() => (ApplyThemeToExitDialog(), "done"))), themed := "not asked"
+            ConfirmExitFromMenu()
+            Eq(themed, "done", "exit dialog: a change of the theme while it is built")
+        }
+    } finally {
+        if (putBack)
+            putBack()
+        CloseRescue()
+        CloseUpdateDialog()
+        CloseExitDialog()
+    }
+
+    AskRescue() {
+        waiting := T_SaidBy(() => RescueDialogEntries().Length)
+        themed := T_SaidBy(() => (ApplyThemeToRescue(), "done"))
+    }
+}
+class T_AskedList extends Array {
+    ; Calls onLength once, when its length is read for the first time.
+    onLength := ""
+    Length {
+        get {
+            action := this.onLength
+            this.onLength := ""
+            if (action)
+                action()
+            return super.Length
+        }
+    }
+}
+T_AtTheNextFont(action) {
+    ; The next SetFont() of any dialog runs action first. Returns what puts the old SetFont() back.
+    own := Gui.Prototype.GetOwnPropDesc("SetFont"), setFont := own.Call
+    Gui.Prototype.DefineProp("SetFont", { call: AskFirst })
+    return () => Gui.Prototype.DefineProp("SetFont", own)
+
+    AskFirst(dialog, args*) {
+        ask := action, action := ""
+        if (ask)
+            ask()
+        return setFont(dialog, args*)
+    }
+}
+T_SaidBy(action) {
+    ; What it returns, or the error it throws.
+    try
+        return action()
+    catch as e
+        return Type(e) ": " e.Message
 }
 Test_ThemePillTooltips() {
     other := (themeState = "light") ? "dark" : "light"
