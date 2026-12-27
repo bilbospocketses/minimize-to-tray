@@ -43,6 +43,8 @@ with the number of failed tests and writes `tests\results.txt`:
 ```
 minimize-to-tray.ahk        AutoHotkey v2 script (single-file)
 build.ps1                   Build chain: Ahk2Exe -> dotnet publish -> vpk pack
+check-notices.ps1           Checks the license texts in the packages, called by build.ps1
+THIRD-PARTY-NOTICES.md      The parts by others inside the app, with their licenses
 updater-helper/             .NET 10 Velopack update bridge (CLI: `check`, `download`, `apply`)
 dotnet-tools.json           Project-pinned vpk (Velopack CLI)
 assets/                     App icon (.ico, .png) + source materials
@@ -57,8 +59,27 @@ docs/plans/                 Implementation plans
 
 - **AHK v2** — embrace Map/Array, prefer `try` over uninitialized-variable hazards, ASCII-only source (em-dashes / smart quotes break some parsers via Win-1252 mangling)
 - **C# 14 / .NET 10** features welcome — pattern matching, records, primary constructors, collection expressions
-- **PowerShell 5.1 compatible** — `build.ps1` runs on stock Windows 10/11 without pwsh 7+. No `&&` / `||` pipeline chain, no ternary, no null-coalescing
+- **PowerShell 5.1 compatible** — `build.ps1` and `check-notices.ps1` run on stock Windows 10/11 without pwsh 7+. No `&&` / `||` pipeline chain, no ternary, no null-coalescing
 - **No `Console.WriteLine` in the helper** for diagnostic output — it answers through a result file (format at the top of `updater-helper/Program.cs`). Use `Console.Error.WriteLine` for diagnostics
+
+## License texts
+
+Every package carries `LICENSE`, `THIRD-PARTY-NOTICES.md` and .NET's own notices. `build.ps1` ends with `check-notices.ps1`, which fails when one of them is missing, or when `THIRD-PARTY-NOTICES.md` does not name a version or a part that is in the packages. So a pull request that brings a new part also changes that page.
+
+**A new version of Velopack** stays red until the page is renewed, also when Dependabot opens the pull request:
+
+1. `velopack.nuspec` in the NuGet package names the commit. Take the repository's source at that commit.
+2. `./check-notices.ps1 -List` prints the crates that the new programs in `dist/` name. This prints all that they need, in the folder of that source:
+
+   ```
+   cargo tree --locked --package velopack_bins --features windows --target i686-pc-windows-msvc --target x86_64-pc-windows-msvc --edges normal,no-proc-macro --prefix none
+   ```
+
+3. Write the version, the commit and the lines of the table. Take the license and the copyright line of each new crate from its own package on crates.io.
+
+**A new .NET runtime** needs nothing by hand: its notices come from the runtime pack that the build uses, and the file's name says the version.
+
+**A new version of AutoHotkey**: see [`dependencies/README.md`](dependencies/README.md#refreshing-vendored-binaries).
 
 ## Commit Messages
 

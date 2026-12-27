@@ -3403,10 +3403,11 @@ CloseRescue() {
 ;
 ; Modern Win11 path: SetPreferredAppMode + AllowDarkModeForWindow + SetWindowTheme.
 ; This is the same engine File Explorer / Settings / Notepad++ / ShareX use to dark-
-; theme native controls (buttons, ListView, checkbox, scrollbars). No painting; the
-; OS handles the rendering, hover/pressed states, focus ring, and accessibility tree
-; integration. Private uxtheme ordinals are technically undocumented but have been
-; stable since Win10 1809 (Oct 2018); Windows itself relies on them.
+; theme native controls (buttons, ListView, checkbox, scrollbars). No painting, except
+; the labels of checkboxes in the dark theme (see OnCheckboxDrawn); the OS handles the
+; rendering, hover/pressed states, focus ring, and accessibility tree integration.
+; Private uxtheme ordinals are technically undocumented but have been stable since
+; Win10 1809 (Oct 2018); Windows itself relies on them.
 ;
 ; Ordinals reference (uxtheme.dll):
 ;   #132 ShouldAppsUseDarkMode (returns BOOL)

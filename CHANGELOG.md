@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The installer, the portable zip and each update carry the license texts** of the app and of the parts by others inside it. `THIRD-PARTY-NOTICES.md` names each part, its version, its license and where its source is. The source of the bundled AutoHotkey lies beside the downloads of the release.
+- **The README says how to remove the app**, what can stay behind and how to clear it.
+
 ### Fixed
-- **"Run on login" and "Run as Administrator" in the About window can be read in the dark theme.** The two labels were black on dark gray.
+- **"Run on login" and "Run as Administrator" in the About window can be read in the dark theme.** On Windows 11, the two labels were black on dark gray.
 
 ## [1.0.39] - 2026-12-26
 

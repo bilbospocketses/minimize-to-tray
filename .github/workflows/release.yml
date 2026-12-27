@@ -50,6 +50,7 @@ jobs:
         with:
           body: |
             See [CHANGELOG.md](https://github.com/bilbospocketses/minimize-to-tray/blob/main/CHANGELOG.md) for full details.
+          fail_on_unmatched_files: true  # a file that was not built stops the release, not only a warning
           files: |
             dist/minimize-to-tray-win-Setup.exe
             dist/minimize-to-tray-win-Portable.zip
@@ -57,4 +58,5 @@ jobs:
             dist/RELEASES
             dist/releases.win.json
             dist/assets.win.json
+            dist/AutoHotkey-*-source.zip
             dist/SHA256SUMS
