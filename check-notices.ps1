@@ -7,7 +7,7 @@
     build.ps1 runs this after it has packed the release. It only reads. It fails, and names every fault, when:
       - LICENSE, THIRD-PARTY-NOTICES.md or .NET's own notices are missing in a package or differ from their originals;
       - the installer does not end with exactly the update package, or the source of AutoHotkey is missing in dist;
-      - a package has a file that is not in the list below, or the update helper names a library that is not;
+      - a package lacks a file of the list below or has one that is not in it, or the update helper names a library that is not;
       - a version in THIRD-PARTY-NOTICES.md is not the shipped one;
       - a crate that Velopack's programs name is not in THIRD-PARTY-NOTICES.md;
       - it found nothing to compare.
@@ -41,7 +41,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
 
-# ---- What may be in the packages -------------------------------------------
+# ---- What is in the packages: all of it, and nothing else -------------------
 # A new file or library here means a new part: it belongs in THIRD-PARTY-NOTICES.md first.
 $appId     = 'minimize-to-tray'
 $appFolder = @{ portable = 'current/'; package = 'lib/app/' }
@@ -157,8 +157,12 @@ foreach ($kind in 'portable', 'package') {
         elseif ((Get-Sum $files["$folder$name"]) -ne (Get-Sum ([System.IO.File]::ReadAllBytes($texts[$name])))) { $faults.Add("$name in the $kind differs from its original.") }
     }
 
-    # Nothing that nobody has looked at
+    # All that belongs there. What the lines above look for is not named twice.
     $known = @($otherFiles[$kind]) + @($appFiles | ForEach-Object { "$folder$_" }) + @("$folder$dotnet")
+    $above = @(@($texts.Keys) + @('updater-helper.exe', $dotnet) | ForEach-Object { "$folder$_" })
+    foreach ($name in $known) { if ($above -cnotcontains $name -and -not $files.ContainsKey($name)) { $faults.Add("The $kind has no $name.") } }
+
+    # Nothing that nobody has looked at
     foreach ($name in ($files.Keys | Sort-Object)) { if ($known -cnotcontains $name) { $faults.Add("The $kind has a file that is new: $name.") } }
 }
 
@@ -166,7 +170,7 @@ foreach ($kind in 'portable', 'package') {
 if ($setup.Length -le $packed.Length -or (Get-Sum $setup ($setup.Length - $packed.Length)) -ne (Get-Sum $packed)) { $faults.Add('The installer does not end with the update package.') }
 
 $source = "AutoHotkey-$($AhkVersion.TrimStart('v'))-source.zip"
-if (-not (Test-Path -LiteralPath (Join-Path $DistDir $source))) { $faults.Add("$source is not in $DistDir.") }
+if (-not (Test-Path -LiteralPath (Join-Path $DistDir $source) -PathType Leaf)) { $faults.Add("$source is not in $DistDir.") }
 
 # ---- What the page says ----------------------------------------------------
 function Get-PageVersion([string]$title) {
