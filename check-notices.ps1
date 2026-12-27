@@ -30,7 +30,7 @@
 
 [CmdletBinding(DefaultParameterSetName = 'Check')]
 param(
-    [Parameter(ParameterSetName = 'Check')][Parameter(ParameterSetName = 'List')][string]$DistDir = (Join-Path $PSScriptRoot 'dist'),
+    [Parameter(ParameterSetName = 'Check')][Parameter(ParameterSetName = 'List')][string]$DistDir,
     [Parameter(ParameterSetName = 'Check', Mandatory = $true)][string]$AhkVersion,
     [Parameter(ParameterSetName = 'Check', Mandatory = $true)][string]$DotnetNotices,
     [Parameter(ParameterSetName = 'Runtime', Mandatory = $true)][string]$RuntimeOf,
@@ -40,6 +40,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
+
+# Not in the param block: started with -File, Windows PowerShell 5.1 does not know $PSScriptRoot there yet.
+if (-not $PSBoundParameters.ContainsKey('DistDir')) { $DistDir = Join-Path $PSScriptRoot 'dist' }
 
 # ---- What is in the packages: all of it, and nothing else -------------------
 # A new file or library here means a new part: it belongs in THIRD-PARTY-NOTICES.md first.

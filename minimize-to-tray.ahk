@@ -107,6 +107,13 @@ global aboutThemeSun     := 0           ; sun glyph cell inside the pill (or 0 w
 global aboutThemeMoon    := 0           ; moon glyph cell inside the pill (or 0 when closed)
 global aboutControlRefs  := ""          ; Map(role -> Gui.Control) populated in ShowAbout
 
+; Dialog handles and what belongs to them. They get their first values up here because Initialize()
+; can already show a dialog, whose messages reach functions that read them.
+global aboutGui          := 0           ; About dialog (or 0 when closed)
+global aboutDot          := 0           ; its update-available dot, for the pulse timer (or 0 when there is none)
+global pulseTimer        := 0           ; the function that makes the dot pulse (or 0 when it does not run)
+global updateGui         := 0           ; the update-notification modal Gui (or 0 when closed)
+
 ; App-scoped registry key. Values stored here:
 ;   FirstRunPending  (REG_DWORD)  v1.0.2: signals "show About on first launch after install"
 ;   Theme            (REG_SZ)     v1.0.3: "light" | "dark", current theme state
@@ -960,12 +967,6 @@ SetTheme(target, *) {
 ;==============================================================================
 ; About menu - custom Gui with pulsing blue update-available dot
 ;==============================================================================
-; A global handle so the pulse timer can reach the live Gui control.
-global aboutGui    := 0
-global aboutDot    := 0
-global pulseTimer  := 0
-global updateGui   := 0   ; the update-notification modal Gui (or 0 when closed)
-
 EnsureGdiplus() {
     ; One-time GDI+ startup for the process. The token is intentionally never
     ; released - GDI+ lives for the app's lifetime.

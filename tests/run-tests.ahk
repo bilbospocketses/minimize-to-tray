@@ -82,6 +82,8 @@ T_RunAll() {
         Test_TimeOfAHideIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
+        Test_StartOffersAWindowThatWasLeftHidden,
+        Test_GlobalsHaveTheirFirstValueBeforeTheStart,
         Test_RestoreDuringHideDoesNotLoseTheWindow,
         Test_ExitWritesTheStateFileOnce,
         Test_MissingGroupIconIsAddedAgain,
@@ -107,6 +109,7 @@ T_RunAll() {
         Test_OldAnswerFilesAreDeleted,
         Test_FailedUpdateCheckIsLogged,
         Test_UpdateThatCouldNotBeInstalledIsReported,
+        Test_RuntimeOfTheHelperIsReadByWindowsPowerShell,
     ]
     ; The app's own timers would run in the middle of a test.
     for timer in [DiagDiscoverAndStart, CheckForUpdateAsync, CheckUpdatesPeriodically]
@@ -1588,6 +1591,112 @@ Test_HotkeysWaitForTheStartToFinish() {
     }
     EnvSet("LOCALAPPDATA", T_SANDBOX)
 }
+Test_StartOffersAWindowThatWasLeftHidden() {
+    ; The whole app as a program of its own, once in each theme. It is a copy that reads its settings from
+    ; a registry key of the tests, so the user's own stay as they are. Its last line writes the theme it
+    ; has to a file: that line runs when the start has come to its end.
+    key := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    folder := T_SANDBOX "\whole-start", app := folder "\app.ahk"
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), '"' APP_REG_KEY '"', '"' key '"', , &places)
+    Eq(places, 1, "test setup: places with the name of the settings key")
+    if (places != 1)
+        return
+    try {
+        DirCreate(folder "\bilbospocketses\minimize-to-tray")
+        FileAppend(code '`nFileAppend(themeState, EnvGet("MTT_TEST_OUT"))`n', app, "UTF-8")
+        for theme in ["dark", "light"] {
+            RegWrite(theme, "REG_SZ", key, APP_THEME_REG_VALUE)
+            T_StartWithAWindowLeftHidden(app, folder, theme)
+        }
+    } finally {
+        try RegDeleteKey(key)
+        try DirDelete(folder, true)
+    }
+}
+T_StartWithAWindowLeftHidden(app, folder, theme) {
+    w := Victim("plain", 100, 100, "mtt left hidden " theme)[1]
+    HideAndStash(w)
+    Eq(Visible(w), 0, "test setup: visible after the hide")
+    FileCopy(HIDDEN_STATE_FILE, folder "\bilbospocketses\minimize-to-tray\hidden.json", true)
+    UntrackWindow(w)            ; from here on only the app's own list has it
+    out := folder "\theme.txt", dialog := 0, box := 0, pid := 0
+    try FileDelete(out)
+    EnvSet("LOCALAPPDATA", folder)
+    EnvSet("MTT_TEST_OUT", out)
+    try
+        Run(Format('"{1}" "{2}"', A_AhkPath, app), , , &pid)
+    finally
+        EnvSet("LOCALAPPDATA", T_SANDBOX)
+    T_Pids.Push(pid)
+    try {
+        T_Wait(ShowsSomething, theme ": the app shows nothing")
+        Check(dialog, theme ": 'Restore hidden windows' does not come. The app shows: <" T_TextOf(box) ">")
+        if (!dialog)
+            return              ; to the finally below
+        pressed := 0
+        for control in WinGetControlsHwnd(dialog) {
+            if (ControlGetText(control) == "Restore &All") {
+                ControlClick(control), pressed := 1
+                break           ; the dialog closes now
+            }
+        }
+        Eq(pressed, 1, theme ": buttons 'Restore All'")
+        T_Wait(() => Visible(w), theme ": 'Restore All' does not show the window")
+        T_Wait(() => !DllCall("IsWindow", "Ptr", dialog), theme ": the dialog does not close")
+        T_Wait(() => Said() != "", theme ": the start does not come to its end")
+        Eq(Said(), theme, "test setup: theme of the app")
+        box := T_OnScreen(pid, "#32770")
+        Check(!box, theme ": the app shows a message: <" T_TextOf(box) ">")
+        ; It ends by itself when it is asked to, and takes its tray icon along.
+        DllCall("PostMessageW", "Ptr", WinExist("ahk_class AutoHotkey ahk_pid " pid), "UInt", 0x10, "Ptr", 0, "Ptr", 0)     ; WM_CLOSE
+        T_Wait(() => !ProcessExist(pid), theme ": the app does not end")
+    } finally {
+        try ProcessClose(pid)
+        T_Wait(() => !ProcessExist(pid), "test setup: the app still runs after it was killed")
+        T_Pids.Pop()
+    }
+
+    ShowsSomething() {
+        dialog := T_OnScreen(pid, "AutoHotkeyGUI", "Restore hidden windows"), box := T_OnScreen(pid, "#32770")
+        return dialog || box || !ProcessExist(pid)
+    }
+    Said() {
+        try return FileRead(out, "UTF-8")       ; the app may be writing it
+        return ""
+    }
+}
+T_OnScreen(pid, cls, title := "") {
+    ; The window of that program that can be seen, or 0. An empty title stands for any.
+    for hwnd in WinGetList("ahk_class " cls " ahk_pid " pid) {
+        try {
+            if (Visible(hwnd) && (title == "" || WinGetTitle(hwnd) == title))
+                return hwnd
+        }
+    }
+    return 0
+}
+T_TextOf(hwnd) {
+    ; All the text in a window, in one line.
+    if (!hwnd)
+        return "nothing"
+    try return Trim(RegExReplace(WinGetText(hwnd), "\R+", " / "), " /")
+    return "a window that cannot be read"
+}
+Test_GlobalsHaveTheirFirstValueBeforeTheStart() {
+    ; Initialize() can already show a dialog, whose messages reach functions that read the globals. A
+    ; line that begins at the left margin stands outside every function.
+    call := 0, found := 0
+    for number, line in StrSplit(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`n", "`r") {
+        if (!call && RegExMatch(line, "^Initialize\(\)\s*$"))
+            call := number
+        if (!RegExMatch(line, "i)^(global\s+)?[a-z_]\w*\s*:="))
+            continue
+        found += 1
+        Check(!call, "line " number " gives a first value after the call of Initialize() in line " call ": " line)
+    }
+    Check(call, "the call of Initialize() was not found")
+    Check(found >= 73, "only " found " first values were found. There were 73 when this row was written: when one was removed, lower that number here")
+}
 Test_RestoreDuringHideDoesNotLoseTheWindow() {
     ; A click on the tray icon after the window got its entry but before it is hidden. Writing
     ; the record walks the list of records in between, so that is where the click comes.
@@ -2140,4 +2249,39 @@ Test_UpdateThatCouldNotBeInstalledIsReported() {
     } finally {
         EnvSet("LOCALAPPDATA", T_SANDBOX)
     }
+}
+Test_RuntimeOfTheHelperIsReadByWindowsPowerShell() {
+    ; check-notices.ps1 as a person starts it, with the PowerShell 5.1 that every Windows has. The suite has
+    ; no built updater-helper.exe, so it makes a file with the parts of one that the script reads.
+    helper := T_SANDBOX "\runtime-of.exe", out := T_SANDBOX "\runtime-of.txt"
+    ; PSModulePath: when PowerShell 7 started the suite, it names folders that are not for 5.1.
+    cmd := Format('{1} /c "(set "PSModulePath=" & "{2}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass'
+        . ' -File "{3}\..\check-notices.ps1" -RuntimeOf "{4}" && echo exit 0 || echo another exit) > "{5}" 2>&1"', A_ComSpec, A_WinDir, A_ScriptDir, helper, out)
+    try {
+        T_WriteHelperFile(helper, "99.1.2")
+        T_RunToEnd(cmd, "Hide")
+        Eq(Trim(RegExReplace(FileRead(out), "\s+", " ")), "99.1.2 exit 0", "what check-notices.ps1 -RuntimeOf says")
+    } finally {
+        for path in [helper, out]
+            try FileDelete(path)
+    }
+}
+T_WriteHelperFile(path, version) {
+    ; A .NET program in one file names its header by its place, right before a fixed mark. The header has 12 bytes
+    ; of numbers, a name with its length before it, and the place and length of two texts: libraries and settings.
+    static MARK := "8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae", HEADER := 40, PLACES := 57, TEXTS := 89
+    libraries := '{"libraries":{"updater-helper/1.0.0":{}}}'
+    settings := '{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"' version '"}]}}'
+    file := Buffer(TEXTS + StrLen(libraries) + StrLen(settings) + 1, 0)
+    NumPut("Int64", HEADER, file)
+    Loop StrLen(MARK) // 2
+        NumPut("UChar", Integer("0x" SubStr(MARK, A_Index * 2 - 1, 2)), file, 7 + A_Index)
+    NumPut("UChar", 4, file, HEADER + 12)
+    StrPut("test", file.Ptr + HEADER + 13, "UTF-8")
+    NumPut("Int64", TEXTS, "Int64", StrLen(libraries), "Int64", TEXTS + StrLen(libraries), "Int64", StrLen(settings), file, PLACES)
+    StrPut(libraries, file.Ptr + TEXTS, "UTF-8")        ; each ends with a zero byte, which the next one covers
+    StrPut(settings, file.Ptr + TEXTS + StrLen(libraries), "UTF-8")
+    written := FileOpen(path, "w", "UTF-8-RAW")
+    written.RawWrite(file)
+    written.Close()
 }
