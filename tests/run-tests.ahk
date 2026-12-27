@@ -86,6 +86,8 @@ T_RunAll() {
         Test_OnlyANoToWindowsQuestionIsSilent,
         Test_TurnedOnWithNormalRightsLeavesTheLoginTask,
         Test_FailedRestartAsAdministratorLeavesTheLoginTask,
+        Test_TurnedOnTakesOverTheTaskOfAnotherCopy,
+        Test_OnlyAClickPassesTheWordForTheLoginTask,
         Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
@@ -1708,6 +1710,64 @@ Test_FailedRestartAsAdministratorLeavesTheLoginTask() {
     }
     Fails(*) {
         A_LastError := code
+        throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
+Test_TurnedOnTakesOverTheTaskOfAnotherCopy() {
+    ; The start of the elevated copy after a click on "on". The tasks are real ones of this account; the rights, what Windows
+    ; says to the change, and another account's task, are played.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb
+    appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe", made := "", accepts := false
+    theirs := (*) => { account: "S-1-5-21-1-2-3-1002", program: A_AhkPath }
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for row in [["after the click", A_AhkPath, LoginTaskThere, true, true, true, "1 1 1 0 "]
+            , ["without a click", A_AhkPath, LoginTaskThere, false, true, true, " 1 1 0 "]
+            , ["after the click, another account's", A_AhkPath, theirs, true, true, true, " 1 1 0 "]
+            , ["after the click, with normal rights", A_AhkPath, LoginTaskThere, true, false, true, " 1 1 0 "]
+            , ["after the click, refused", A_AhkPath, LoginTaskThere, true, true, false, "1 1 1 1 " T_RefusedText()]
+            , ["after the click, refused, its program is gone", gone, LoginTaskThere, true, true, false, "1 0 0 1 " T_GoneText()]] {
+            T_LoginTask(row[2])
+            there := row[3], isClick := row[4], isAdmin := row[5], accepts := row[6]
+            made := "", runOnLoginState := 1, runAsAdminState := 1, aboutRunOnLoginCb := { Value: 1 }
+            said := T_DiagLog(() => FollowLoginTask(true, Make, there, isClick, isAdmin))
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(made " " runOnLoginState " " aboutRunOnLoginCb.Value " " times " " T_Told(said), row[7], "task made as administrator, state, switch in About, notifications and text, " row[1])
+            Eq(LoginTaskThere().program, row[2], "program of the task that Windows has, " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunOnLoginUI()
+    }
+
+    Make(elevated) {
+        made .= elevated
+        return accepts
+    }
+}
+Test_OnlyAClickPassesTheWordForTheLoginTask() {
+    ; The two callers of RelaunchElevated() ask A_IsAdmin and end the program, and so does the start: look in the source for them.
+    global runAsAdminState
+    word := "/takelogintask", started := ""
+    try {
+        T_DiagLog(() => RelaunchElevated(Fails))
+        Eq(started, '*RunAs "' A_ScriptFullPath '" /elevating ' word, "start after a click")
+    } finally {
+        runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+    for name in ["HandleRunAsAdminToggle", "ApplyAboutAndClose"]
+        Check(InStr(T_Source(name), " RelaunchElevated()"), name "() does not restart the app with RelaunchElevated()")
+    Check(InStr(T_Source("FollowLoginTask"), 'HasArg("' word '")'), "FollowLoginTask() does not read the word")
+    code := FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8")
+    StrReplace(code, word, , , &places)
+    Eq(places, 2, "places with the word: RelaunchElevated() and FollowLoginTask()")
+    Check(InStr(code, "Run('*RunAs `"' A_ScriptFullPath '`" /elevating' (HasArg("), "test setup: the start as administrator of the app's own accord")
+
+    Fails(command) {
+        started := command
+        A_LastError := 1223
         throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
     }
 }

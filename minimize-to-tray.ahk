@@ -606,16 +606,24 @@ SetRunOnLogin(enabled, compiled := A_IsCompiled, make := CreateOrUpdateScheduled
     UpdateRunOnLoginUI()
 }
 
-FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, there := LoginTaskThere) {
+FollowLoginTask(compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, there := LoginTaskThere, isClick := HasArg("/takelogintask"), isAdmin := A_IsAdmin) {
     ; What becomes of the login task at the start. When it starts a program that is gone and Windows does not let this
     ; copy take it over, nothing starts at login: the switch shows that, and the person is told.
+    ; isClick: a click on Run as Administrator has started this copy (RelaunchElevated). Then it also takes this person's
+    ; task over from another copy that is still there. After a refusal that copy keeps it, and the person is told.
     global runOnLoginState, runAsAdminState
-    if (!compiled || !IsRunOnLoginEnabled() || !LoginTaskNeedsUpdate(runAsAdminState && A_IsAdmin, there) || make(runAsAdminState))
+    if (!compiled || !IsRunOnLoginEnabled())
+        return
+    elevated := runAsAdminState && isAdmin
+    isOther := isClick && elevated && (task := there()) && task.program != "" && task.program != A_ScriptFullPath && IsPersonsTask(task)
+    if (!(isOther || LoginTaskNeedsUpdate(elevated, there)) || make(runAsAdminState))
         return
     if (LoginTaskIsDead(there())) {
         runOnLoginState := 0
         UpdateRunOnLoginUI()
         NotifyTaskFailed(true)
+    } else if (isOther) {
+        NotifyTaskFailed()
     }
 }
 
@@ -685,7 +693,7 @@ ReadRegistryRunAsAdmin() {
 
 SetRunAsAdmin(enabled, changeTask := true, compiled := A_IsCompiled, make := CreateOrUpdateScheduledTask, elevated := A_IsAdmin) {
     ; changeTask: whether the login task follows the setting. It never does when a process with normal rights turns the
-    ; setting on: the elevated copy that comes next raises the task at its start (FollowLoginTask).
+    ; setting on: the elevated copy that comes next raises the task, or takes it over, at its start (FollowLoginTask).
     global runAsAdminState, APP_REG_KEY, APP_RUNAS_REG_VALUE
     runAsAdminState := enabled ? 1 : 0
     if (compiled) {
@@ -734,7 +742,7 @@ RelaunchElevated(start := Run, compiled := A_IsCompiled, make := CreateOrUpdateS
     global cleanupRestoreOnExit
     cleanupRestoreOnExit := false
     try {
-        start('*RunAs "' A_ScriptFullPath '" /elevating')
+        start('*RunAs "' A_ScriptFullPath '" /elevating /takelogintask')
         ExitApp
     } catch as e {
         code := A_LastError     ; the error of Run() has Windows' text (Extra), but not its number
@@ -874,7 +882,7 @@ LoginTaskIsDead(task := LoginTaskThere()) {
 }
 
 LoginTaskNeedsUpdate(elevated, there := LoginTaskThere) {
-    ; The login task belongs to the copy of the app it starts. This copy takes it over only when
+    ; The login task belongs to the copy of the app it starts. Without a click this copy takes it over only when
     ; that program no longer exists (a portable build that was moved or replaced) and the task is this
     ; person's, and raises its own task to elevated once it runs elevated itself. A task that names no
     ; program has to be this person's, too.
