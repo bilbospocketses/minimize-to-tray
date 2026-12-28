@@ -77,9 +77,30 @@ T_RunAll() {
         Test_RecordsOfAnotherCopyAreKept,
         Test_RecordsAreSavedAfterTheFolderIsDeleted,
         Test_LoginTaskOfAnotherCopyIsLeftAlone,
+        Test_LoginTaskOfAGoneCopyIsTold,
+        Test_RefusalSaysWhatToDo,
+        Test_RefusedOffInAboutLeavesTheOtherSetting,
+        Test_RefusedTurningOnIsTold,
+        Test_LoginTaskOfAnotherAccountIsNotDead,
+        Test_LoginTaskWithoutAProgramMustBeThisAccounts,
+        Test_ReasonOfARefusedLoginTaskIsLogged,
+        Test_FailedStartWithNormalRightsIsTold,
+        Test_OnlyANoToWindowsQuestionIsSilent,
+        Test_TurnedOnWithNormalRightsLeavesTheLoginTask,
+        Test_SettingLeavesTheTaskOfAnotherAccount,
+        Test_FailedRestartAsAdministratorLeavesTheLoginTask,
+        Test_TurnedOnTakesOverTheTaskOfAnotherCopy,
+        Test_OnlyAClickPassesTheWordForTheLoginTask,
+        Test_InstallingLeavesTheTaskOfAnotherAccount,
+        Test_OldRunValueLeavesTheTaskOfAnotherAccount,
         Test_LoginTaskNamesTheAccountOfTheUser,
         Test_UnreadableDateDoesNotStopTheStart,
         Test_TimeOfAHideIgnoresTheUsersCalendar,
+        Test_TimesInTheLogsIgnoreTheUsersCalendar,
+        Test_LogDoesNotNameTheAccount,
+        Test_RescueLogDoesNotNameTheAccount,
+        Test_LineBreakBehindTheFolderHidesTheNameToo,
+        Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar,
         Test_UninstallKeepsTheListWhileAWindowStaysHidden,
         Test_HotkeysWaitForTheStartToFinish,
         Test_StartOffersAWindowThatWasLeftHidden,
@@ -105,6 +126,9 @@ T_RunAll() {
         Test_UpdateNoticeWithoutTheIconFile,
         Test_UpdateResultOnlyActsWhenAsked,
         Test_UpdateHelperThatCannotStartKeepsTheApp,
+        Test_FailedDownloadIsLogged,
+        Test_HelperThatDoesNotStartIsLogged,
+        Test_InstallingGetsAnAnswerFile,
         Test_AnswerOfTheUpdateHelperIsTaken,
         Test_AnswerForAnotherCopyIsLeftAlone,
         Test_OldAnswerFilesAreDeleted,
@@ -1507,6 +1531,397 @@ Test_LoginTaskOfAnotherCopyIsLeftAlone() {
         SCHED_TASK_NAME := appTask
     }
 }
+T_GoneText(isAdmin := A_IsAdmin, isOn := false) => isAdmin ? "Run on login does not work: it starts a copy of minimize-to-tray that is no longer there, and Windows did not allow the change."
+    : isOn ? "Run on login starts a copy that is gone. To repair it, start minimize-to-tray again and answer Yes to Windows' question."
+    : "Run on login starts a copy that is gone. To repair it, turn on Run as Administrator. You can turn that off again afterwards."
+T_RefusedText(isAdmin := A_IsAdmin, isOn := false) => "Windows did not allow the Run on login task to be changed."
+    . (isAdmin ? "" : isOn ? " Start minimize-to-tray again, answer Yes to Windows' question, then change it." : " Turn on Run as Administrator, change it, then turn that off again.")
+T_Told(log) => RegExMatch(log, "TOLD ([^`n]*)", &found) ? found[1] : ""        ; a notification cannot be seen from here; the log has its text
+T_DeleteLoginTask() {
+    svc := ComObject("Schedule.Service")
+    svc.Connect()
+    try svc.GetFolder("\").DeleteTask(SCHED_TASK_NAME, 0)
+}
+Test_LoginTaskOfAGoneCopyIsTold() {
+    ; The step at the start. The tasks are real ones of this account; what Windows says to the change, and another account's task, are played.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb
+    appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe", asked := 0, accepts := false
+    SCHED_TASK_NAME := "minimize-to-tray-test", runAsAdminState := 0
+    try {
+        for row in [["refused", gone, false, LoginTaskThere, "1 0 0 " T_GoneText()], ["taken over", gone, true, LoginTaskThere, "1 1 1 "]
+            , ["another copy, which is there", A_AhkPath, false, LoginTaskThere, "0 1 1 "]
+            , ["another account's", gone, false, (*) => { account: "S-1-5-21-1-2-3-1002", program: gone }, "0 1 1 "]] {
+            T_LoginTask(row[2])
+            asked := 0, accepts := row[3], there := row[4], runOnLoginState := 1, aboutRunOnLoginCb := { Value: 1 }
+            said := T_DiagLog(() => FollowLoginTask(true, Make, there))
+            Eq(asked " " runOnLoginState " " aboutRunOnLoginCb.Value " " T_Told(said), row[5], "changes tried, state, switch in About and text, " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, runOnLoginState := 0
+        UpdateRunOnLoginUI()
+    }
+    ; The start itself cannot be played with a task, so look in the source that it takes this step, and once the log is there.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(RegExMatch(code, "\n    DiagInit\(\)\n    FollowLoginTask\(\)[ \t]*(;|\n)"), "the start does not call FollowLoginTask() right behind DiagInit()")
+
+    Make(elevated) {
+        asked++
+        return accepts
+    }
+}
+Test_RefusalSaysWhatToDo() {
+    ; With Run as Administrator on and normal rights, Windows' question was not answered with Yes. The rights are played.
+    global runAsAdminState
+    try {
+        for turnedOn in [0, 1] {
+            for isAdmin in [0, 1] {
+                for isDead in [0, 1] {
+                    dead := isDead, rights := isAdmin
+                    runAsAdminState := turnedOn
+                    text := dead ? T_GoneText(rights, turnedOn) : T_RefusedText(rights, turnedOn)
+                    Eq(T_Told(T_DiagLog(() => NotifyTaskFailed(dead, rights))), text, "text, setting " turnedOn ", administrator rights " rights ", program gone " dead)
+                    Check(StrLen(text) <= 255, "longer than a notification can show: " text)
+                }
+            }
+        }
+    } finally {
+        runAsAdminState := 0
+    }
+}
+Test_RefusedOffInAboutLeavesTheOtherSetting() {
+    ; Both switches of the About window at once. What Windows says to the change is played, the task that is there is a real one.
+    ; The second switch is played, too: it stops the function there, so nothing here can restart the suite.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb, aboutRunAsAdminCb
+    appTask := SCHED_TASK_NAME, switched := ""
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for row in [["off refused, administrator on", A_ScriptFullPath, 1, 0, " 1 0 1 " T_RefusedText()]
+            , ["off refused, administrator off", A_ScriptFullPath, 1, 1, " 1 1 1 " T_RefusedText(, true)]
+            , ["on refused, administrator on", T_SANDBOX "\gone.exe", 0, 0, "1 0 0 1 " T_GoneText()]] {
+            T_LoginTask(row[2])
+            switched := "", runOnLoginState := row[3], runAsAdminState := row[4]
+            aboutRunOnLoginCb := { Value: 1 - row[3] }, aboutRunAsAdminCb := { Value: 1 - row[4] }
+            said := T_DiagLog(PressOK)
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(switched " " runOnLoginState " " runAsAdminState " " times " " T_Told(said), row[5], "second switch, both settings, notifications and text, " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, aboutRunAsAdminCb := 0, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunOnLoginUI()
+        UpdateRunAsAdminUI()
+    }
+    ; What comes behind the second switch ends the program, so look for it in the source.
+    Check(InStr(T_Source("ApplyAboutAndClose"), "`n        setAdmin(pendingAdmin)`n    if (adminChanged) {`n        if (pendingAdmin && !A_IsAdmin)`n            RelaunchElevated()`n")
+        , "no restart as administrator right behind the second switch")
+
+    PressOK() {
+        try ApplyAboutAndClose(Login, Admin)
+        catch as e {
+            if (e.Message != "second switch")
+                throw e
+        }
+    }
+    Login(enabled) => SetRunOnLogin(enabled, true, (*) => false, (*) => 0)      ; Windows refuses to make and to delete the task
+    Admin(enabled) {
+        switched := enabled
+        throw Error("second switch")
+    }
+}
+Test_RefusedTurningOnIsTold() {
+    ; A click on "on". What Windows says to the change is played, the task that is there then is a real one.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState
+    appTask := SCHED_TASK_NAME, accepts := false
+    SCHED_TASK_NAME := "minimize-to-tray-test", runAsAdminState := 0
+    try {
+        for row in [["a program that is gone", T_SANDBOX "\gone.exe", false, "0 " T_GoneText()], ["another copy, which is there", A_AhkPath, false, "1 " T_RefusedText()]
+            , ["nothing, for there is no task", "", false, "0 " T_RefusedText()], ["this copy, without a refusal", A_ScriptFullPath, true, "1 "]] {
+            T_DeleteLoginTask()
+            if (row[2] != "")
+                T_LoginTask(row[2])
+            accepts := row[3], runOnLoginState := 0
+            said := T_DiagLog(() => SetRunOnLogin(1, true, (*) => accepts))
+            Eq(runOnLoginState " " T_Told(said), row[4], "state and text after a click, the task starts " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, runOnLoginState := 0
+        UpdateRunOnLoginUI()
+    }
+}
+Test_LoginTaskOfAnotherAccountIsNotDead() {
+    ; With administrator rights the app sees every account's tasks. Windows names the account in a task by its SID; a name counts as well.
+    global SCHED_TASK_NAME
+    appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe"
+    for row in [[UserSid(), gone, 1], [EnvGet("USERDOMAIN") "\" A_UserName, gone, 1], ["S-1-5-21-1-2-3-1002", gone, 0], ["SYSTEM", gone, 0], ["mtt-no-such-domain\mtt-nobody", gone, 0], ["", gone, 0]
+        , [UserSid(), A_AhkPath, 0], [UserSid(), "", 0]]
+        Eq(LoginTaskIsDead({ account: row[1], program: row[2] }), row[3], "dead, a task of '" row[1] "' that starts '" row[2] "'")
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        T_LoginTask(gone)
+        Eq(LoginTaskIsDead(), 1, "dead, a real task of this account, which Windows names '" LoginTaskThere().account "'")
+        T_DeleteLoginTask()
+        Eq(LoginTaskIsDead(), 0, "dead, without a task")
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask
+    }
+}
+Test_LoginTaskWithoutAProgramMustBeThisAccounts() {
+    ; The tasks are played.
+    other := "S-1-5-21-1-2-3-1002"
+    for row in [["no task", 0, "0 1"], ["this account's task without a program", { account: UserSid(), program: "" }, "0 1"]
+        , ["another account's task without a program", { account: other, program: "" }, "0 0"]
+        , ["another account's task that starts this program", { account: other, program: A_ScriptFullPath }, "0 1"]] {
+        task := row[2]
+        Eq(LoginTaskNeedsUpdate(false, (*) => task) " " LoginTaskNeedsUpdate(true, (*) => task), row[3], "normal and elevated, " row[1])
+    }
+}
+Test_ReasonOfARefusedLoginTaskIsLogged() {
+    ; Microsoft says of ITaskFolder that ".." cannot be used in a task's path, so Windows refuses this name.
+    global SCHED_TASK_NAME
+    appTask := SCHED_TASK_NAME, answer := ""
+    SCHED_TASK_NAME := "minimize-to-tray-test\..\minimize-to-tray-test"
+    try {
+        said := T_DiagLog(() => answer := CreateOrUpdateScheduledTask(0, true))
+        Eq(answer, false, "answer of the making")
+        Check(RegExMatch(said, "LOGIN the login task could not be changed: \(0x[^`n]+`n$"), "log of the making: <" said ">")
+        said := T_DiagLog(() => DeleteScheduledTask(true))
+        Check(RegExMatch(said, "LOGIN the login task could not be removed: \(0x[^`n]+`n$"), "log of the deletion: <" said ">")
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask
+    }
+}
+Test_FailedStartWithNormalRightsIsTold() {
+    global runAsAdminState
+    text := "Run as Administrator could not be turned off, because minimize-to-tray could not restart with normal rights. It is still on. Please try again."
+    try {
+        runAsAdminState := 0        ; as the click has left it
+        said := T_DiagLog(() => RelaunchNonElevated((*) => Run(T_SANDBOX "\no such program.exe")))
+        Eq(runAsAdminState " " cleanupRestoreOnExit " " T_Told(said), "1 1 " text, "setting, windows shown at the exit, and text")
+        Check(RegExMatch(said, "ADMIN could not restart with normal rights: (?!Failed attempt)\S"), "Windows' reason in the log: <" said ">")
+    } finally {
+        runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+}
+Test_OnlyANoToWindowsQuestionIsSilent() {
+    ; 1223 is Windows' number for a No. The question itself cannot be asked here.
+    global runAsAdminState
+    text := "Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again.", code := 0
+    try {
+        for row in [["a No", 1223, "0 1 ", ""], ["a refusal", 5, "0 1 " text, "error 5, The reason."], ["a program that is gone", 0, "0 1 " text, "error 2, "]] {
+            code := row[2], runAsAdminState := 1
+            said := T_DiagLog(() => RelaunchElevated(Fails))
+            Eq(runAsAdminState " " cleanupRestoreOnExit " " T_Told(said), row[3], "setting, windows shown at the exit, and text after " row[1])
+            Check(row[4] == "" ? said == "" : InStr(said, "ADMIN could not restart as administrator: " row[4]), "the log after " row[1] ": <" said ">")
+        }
+    } finally {
+        runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Fails(*) {
+        if (!code)
+            Run(T_SANDBOX "\no such program.exe")       ; Windows' own number, as Run() leaves it
+        A_LastError := code
+        throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
+Test_TurnedOnWithNormalRightsLeavesTheLoginTask() {
+    ; The elevated copy that comes next raises the task. The rights and what Windows says to a change are played, and that it
+    ; names no task; the setting goes to a registry key of the tests.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["normal, on", false, 1, "0 1 "], ["normal, off", false, 0, "1 0 " T_RefusedText(false)]
+            , ["elevated, on", true, 1, "1 1 " T_RefusedText(true)], ["elevated, off", true, 0, "1 0 " T_RefusedText(true)]] {
+            elevated := row[2], enabled := row[3]
+            asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
+            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Refuses, (*) => 0, elevated))
+            Eq(asked " " runAsAdminState " " T_Told(said), row[4], "changes tried, setting and text, " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), enabled, "setting in the registry, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Refuses(*) {
+        asked++
+        return false
+    }
+}
+Test_SettingLeavesTheTaskOfAnotherAccount() {
+    ; Run as Administrator is switched in an elevated copy, which sees the tasks of every account. The tasks, the rights and
+    ; the change are played; the setting goes to a registry key of the tests.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["another account's task, on", "S-1-5-21-1-2-3-1002", 1, "0 1 "], ["another account's task, off", "S-1-5-21-1-2-3-1002", 0, "0 0 "]
+            , ["this account's task, on", UserSid(), 1, "1 1 "], ["this account's task, off", UserSid(), 0, "1 0 "]] {
+            task := { account: row[2], program: A_ScriptFullPath }, enabled := row[3]
+            asked := 0, runOnLoginState := 1, runAsAdminState := enabled ? 0 : 1
+            said := T_DiagLog(() => SetRunAsAdmin(enabled, , true, Accepts, (*) => task, true))
+            Eq(asked " " runAsAdminState " " T_Told(said), row[4], "changes made, setting and text, " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), enabled, "setting in the registry, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Accepts(*) {
+        asked++
+        return true
+    }
+}
+Test_FailedRestartAsAdministratorLeavesTheLoginTask() {
+    ; As the row above. The click on "on" has not changed the task, so the way back does not either.
+    global APP_REG_KEY, runOnLoginState, runAsAdminState
+    appKey := APP_REG_KEY, asked := 0, code := 0
+    APP_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    text := "Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again."
+    try {
+        for row in [["a No", 1223, "0 0 0 "], ["a refusal", 5, "0 0 1 " text]] {
+            code := row[2], asked := 0, runOnLoginState := 1, runAsAdminState := 1
+            said := T_DiagLog(() => RelaunchElevated(Fails, true, Refuses))
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(asked " " runAsAdminState " " times " " T_Told(said), row[3], "changes tried, setting, notifications and text after " row[1])
+            Eq(RegRead(APP_REG_KEY, APP_RUNAS_REG_VALUE, "none"), 0, "setting in the registry after " row[1])
+        }
+    } finally {
+        try RegDeleteKey(APP_REG_KEY)
+        APP_REG_KEY := appKey, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+
+    Refuses(*) {
+        asked++
+        return false
+    }
+    Fails(*) {
+        A_LastError := code
+        throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
+Test_TurnedOnTakesOverTheTaskOfAnotherCopy() {
+    ; The start of the elevated copy after a click on "on", and without one. The tasks are real ones of this account; the
+    ; rights, what Windows says to the change, and another account's tasks, are played.
+    global SCHED_TASK_NAME, runOnLoginState, runAsAdminState, aboutRunOnLoginCb
+    appTask := SCHED_TASK_NAME, gone := T_SANDBOX "\gone.exe", made := "", accepts := false
+    theirs := (*) => { account: "S-1-5-21-1-2-3-1002", program: A_AhkPath }
+    theirsForThisCopy := (*) => { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }
+    SCHED_TASK_NAME := "minimize-to-tray-test"
+    try {
+        for row in [["after the click", A_AhkPath, LoginTaskThere, true, true, true, "1 1 1 0 "]
+            , ["without a click", A_AhkPath, LoginTaskThere, false, true, true, " 1 1 0 "]
+            , ["after the click, another account's", A_AhkPath, theirs, true, true, true, " 1 1 0 "]
+            , ["without a click, another account's that starts this program", A_AhkPath, theirsForThisCopy, false, true, true, " 1 1 0 "]
+            , ["after the click, with normal rights", A_AhkPath, LoginTaskThere, true, false, true, " 1 1 0 "]
+            , ["after the click, refused", A_AhkPath, LoginTaskThere, true, true, false, "1 1 1 1 " T_RefusedText(true)]
+            , ["after the click, refused, its program is gone", gone, LoginTaskThere, true, true, false, "1 0 0 1 " T_GoneText(true)]] {
+            T_LoginTask(row[2])
+            there := row[3], isClick := row[4], isAdmin := row[5], accepts := row[6]
+            made := "", runOnLoginState := 1, runAsAdminState := 1, aboutRunOnLoginCb := { Value: 1 }
+            said := T_DiagLog(() => FollowLoginTask(true, Make, there, isClick, isAdmin))
+            StrReplace(said, "TOLD ", , , &times)
+            Eq(made " " runOnLoginState " " aboutRunOnLoginCb.Value " " times " " T_Told(said), row[7], "task made as administrator, state, switch in About, notifications and text, " row[1])
+            Eq(LoginTaskThere().program, row[2], "program of the task that Windows has, " row[1])
+        }
+    } finally {
+        T_DeleteLoginTask()
+        SCHED_TASK_NAME := appTask, aboutRunOnLoginCb := 0, runOnLoginState := 0, runAsAdminState := 0
+        UpdateRunOnLoginUI()
+    }
+
+    Make(elevated) {
+        made .= elevated
+        return accepts
+    }
+}
+Test_OnlyAClickPassesTheWordForTheLoginTask() {
+    ; The two callers of RelaunchElevated() ask A_IsAdmin and end the program, and so does the start: look in the source for them.
+    global runAsAdminState
+    word := "/takelogintask", started := ""
+    try {
+        T_DiagLog(() => RelaunchElevated(Fails))
+        Eq(started, '*RunAs "' A_ScriptFullPath '" /elevating ' word, "start after a click")
+    } finally {
+        runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+    for name in ["HandleRunAsAdminToggle", "ApplyAboutAndClose"]
+        Check(InStr(T_Source(name), " RelaunchElevated()"), name "() does not restart the app with RelaunchElevated()")
+    Check(InStr(T_Source("FollowLoginTask"), 'HasArg("' word '")'), "FollowLoginTask() does not read the word")
+    code := FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8")
+    StrReplace(code, word, , , &places)
+    Eq(places, 2, "places with the word: RelaunchElevated() and FollowLoginTask()")
+    Check(InStr(code, "Run('*RunAs `"' A_ScriptFullPath '`" /elevating' (HasArg("), "test setup: the start as administrator of the app's own accord")
+
+    Fails(command) {
+        started := command
+        A_LastError := 1223
+        throw Error("Launch Error (possibly related to RunAs):", , "The reason.`r`n")
+    }
+}
+Test_InstallingLeavesTheTaskOfAnotherAccount() {
+    ; The first install makes the login task with MakeLoginTask(). The tasks and the making are played.
+    made := ""
+    for row in [["no task", 0, "0", 1], ["this account's task", { account: UserSid(), program: A_AhkPath }, "0", 1]
+        , ["another account's task", { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }, "", 0]] {
+        task := row[2], made := ""
+        answer := MakeLoginTask(Make, (*) => task)
+        Eq(made "|" (answer ? 1 : 0), row[3] "|" row[4], "task made with these rights, and answer, " row[1])
+    }
+    ; The hook ends the program, so look for it in the source.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(RegExMatch(code, 's)\n    if \(arg = "--veloapp-install"\) \{.*?\n    \}', &hook), "test setup: no install hook")
+    Check(hook && InStr(hook[0], "`n            try MakeLoginTask()`n"), "the install hook does not make the task with MakeLoginTask()")
+    Check(hook && !InStr(hook[0], "CreateOrUpdateScheduledTask"), "the install hook makes the task without a look at whose it is")
+
+    Make(elevated) {
+        made .= elevated
+        return true
+    }
+}
+Test_OldRunValueLeavesTheTaskOfAnotherAccount() {
+    ; Versions before 1.0.8 started the app at login with a value in the Run key. The tasks and the making are played, the
+    ; value is in a registry key of the tests.
+    global RUN_REG_KEY
+    appKey := RUN_REG_KEY, asked := 0, accepts := false, mine := { account: UserSid(), program: A_AhkPath }
+    RUN_REG_KEY := "HKEY_CURRENT_USER\Software\minimize-to-tray-test"
+    try {
+        for row in [["no task", "C:\old.exe", 0, true, "1 gone"], ["this account's task", "C:\old.exe", mine, true, "1 gone"]
+            , ["no task, refused", "C:\old.exe", 0, false, "1 C:\old.exe"]
+            , ["another account's task", "C:\old.exe", { account: "S-1-5-21-1-2-3-1002", program: A_ScriptFullPath }, true, "0 C:\old.exe"]
+            , ["no old value", "", 0, true, "0 gone"]] {
+            try RegDeleteKey(RUN_REG_KEY)
+            if (row[2] != "")
+                RegWrite(row[2], "REG_SZ", RUN_REG_KEY, RUN_REG_VALUE)
+            task := row[3], accepts := row[4], asked := 0
+            MoveRunValueToLoginTask(Make, (*) => task)
+            Eq(asked " " RegRead(RUN_REG_KEY, RUN_REG_VALUE, "gone"), row[5], "changes tried and old value, " row[1])
+        }
+    } finally {
+        try RegDeleteKey(RUN_REG_KEY)
+        RUN_REG_KEY := appKey
+    }
+    ; Only the packed app does it at its start, so look for that in the source.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    Check(InStr(code, "`n    if (A_IsCompiled)`n        MoveRunValueToLoginTask()`n"), "the start does not call MoveRunValueToLoginTask()")
+
+    Make(*) {
+        asked++
+        return accepts
+    }
+}
 Test_LoginTaskNamesTheAccountOfTheUser() {
     out := T_SANDBOX "\whoami.txt"
     T_RunToEnd(A_ComSpec ' /c whoami.exe /user /fo csv /nh > "' out '"', "Hide")
@@ -1552,6 +1967,83 @@ Test_TimeOfAHideIgnoresTheUsersCalendar() {
     written := HiddenState_Read()[1].hiddenAt
     stamp := RegExReplace(written, "\D")
     Check(StrLen(written) == 20 && stamp >= from && stamp <= A_NowUTC, "time of the hide: " written)
+}
+T_Source(name) {
+    ; The text of one function of the app.
+    code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r")
+    return RegExMatch(code, "ms)^" name "\(.*?^\}", &found) ? found[0] : ""
+}
+Test_TimesInTheLogsIgnoreTheUsersCalendar() {
+    ; The suite cannot switch the calendar of Windows, so look in the source that FormatTime() does not write them.
+    said := T_RescueLog(() => LogRescue("a line"))
+    Check(RegExMatch(said, "^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ a line`n$"), "a line of rescue.log: <" said ">")
+    said := T_DiagLog(() => DiagLog("a line"))
+    Check(RegExMatch(said, "^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  a line`n$"), "a line of tray-diag.log: <" said ">")
+    for name in ["LogRescue", "DiagLog"] {
+        code := T_Source(name)
+        Check(code != "", "test setup: no function " name)
+        Check(!InStr(code, "FormatTime(A_Now"), "the time is written with FormatTime() in " name "()")
+    }
+}
+Test_LogDoesNotNameTheAccount() {
+    ; People send the log with a report. The folders are played: their names have what a regular expression would take for
+    ; signs of its own (\E and a dot), and letters that are not in ASCII.
+    profile := EnvGet("USERPROFILE"), folder := "C:\Users\Erik.B", jose := "C:\Users\Jos" Chr(0xE9)
+    try {
+        for row in [[folder, "in " folder, "in %USERPROFILE%"]
+            , [folder, '"' folder '\AppData\Local\a.exe" is not there', '"%USERPROFILE%\AppData\Local\a.exe" is not there']
+            , [folder, "Access to '" folder "' is denied, not to " folder ".", "Access to '%USERPROFILE%' is denied, not to %USERPROFILE%."]
+            , [folder, folder " is not there", "%USERPROFILE% is not there"]
+            , [folder, "c:\users\ERIK.b\a and " folder "\b", "%USERPROFILE%\a and %USERPROFILE%\b"]
+            , [jose, "C:\USERS\JOS" Chr(0xC9) "\a", "%USERPROFILE%\a"]] {
+            EnvSet("USERPROFILE", row[1])
+            Eq(Logged(row[2]), row[3], "log of <" row[2] ">")
+        }
+        EnvSet("USERPROFILE", folder)
+        for other in ["C:\Users\Erik.Bo", "C:\Users\Erik.B2", "C:\Users\Erik.B.PC", "C:\Users\Erik.B-2", "C:\Users\Erik.B Smith", folder Chr(0xE9), "C:\Users\ErikxB"]
+            Eq(Logged(other "\a"), other "\a", "log of another folder, <" other ">")
+        EnvSet("USERPROFILE", "")
+        Eq(Logged(folder "\a"), folder "\a", "log without the variable")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
+
+    Logged(line) => RTrim(SubStr(T_DiagLog(() => DiagLog(line)), 22), "`n")     ; without the time and the two spaces behind it
+}
+Test_RescueLogDoesNotNameTheAccount() {
+    ; As the row above, with the text of a failed write. A line break becomes a space, but is not one in the name of a folder.
+    profile := EnvGet("USERPROFILE"), folder := "C:\Users\Erik.B"
+    try {
+        EnvSet("USERPROFILE", folder)
+        for row in [["MoveFileExW failed: 5 (dst=" folder "\AppData\Local\hidden.json)", "MoveFileExW failed: 5 (dst=%USERPROFILE%\AppData\Local\hidden.json)"]
+            , ["Not in " folder "`r`nSee logs\a", "Not in %USERPROFILE% See logs\a"]
+            , ["Not in C:\Users\Erik.Bo\a", "Not in C:\Users\Erik.Bo\a"]]
+            Eq(Logged(row[1]), row[2], "rescue.log of <" row[1] ">")
+        EnvSet("USERPROFILE", "")
+        Eq(Logged(folder "\a"), folder "\a", "rescue.log without the variable")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
+
+    Logged(line) => RTrim(SubStr(T_RescueLog(() => LogRescue(line)), 22), "`n")     ; without the time and the space behind it
+}
+Test_LineBreakBehindTheFolderHidesTheNameToo() {
+    ; The log has a text of several lines in one. The space that a break becomes is not one in the name of the folder.
+    profile := EnvGet("USERPROFILE"), text := "Not in C:\Users\Erik.B`r`nSee logs\a"
+    try {
+        EnvSet("USERPROFILE", "C:\Users\Erik.B")
+        said := T_DiagLog(() => DiagLog(OneLine(text)))
+        Check(InStr(said, "  Not in %USERPROFILE% See logs\a`n"), "log of OneLine(): <" said ">")
+        said := T_DiagLog(() => OnUpdateChecked({ status: "error", version: "", text: text }))
+        Check(InStr(said, "UPDATE-CHECK failed: Not in %USERPROFILE% See logs\a`n"), "log of a failed update check: <" said ">")
+    } finally {
+        EnvSet("USERPROFILE", profile)
+    }
+}
+Test_TimeOfTheDiagnosticIgnoresTheUsersCalendar() {
+    code := T_Source("DumpActiveWindow")
+    Check(InStr(code, '"Captured:        " '), "test setup: the diagnostic has no time")
+    Check(InStr(code, '"Captured:        " IsoUtc(A_NowUTC) '), "the time is not written with IsoUtc()")
 }
 Test_UninstallKeepsTheListWhileAWindowStaysHidden() {
     shy := Victim("noshow", 100, 100, "mtt unshowable at uninstall")[1]
@@ -2214,6 +2706,7 @@ Test_UpdateHelperThatCannotStartKeepsTheApp() {
     try {
         OnUpdateDownloaded({ status: "ok", version: "9.9.9", text: "" })
         Check(InStr(said, "could not be installed"), "message: <" said ">")
+        Check(RegExMatch(said, "Windows says: \S"), "Windows' reason in the message: <" said ">")
         Eq(updateGui.btnUpdate.Enabled, 1, "Update now can be pressed")
     } finally {
         SetTimer(AnswerMessage, 0)
@@ -2226,6 +2719,66 @@ Test_UpdateHelperThatCannotStartKeepsTheApp() {
             said := WinGetText(box)
             WinClose(box)
         }
+    }
+}
+Test_FailedDownloadIsLogged() {
+    global UpdateVersion := "9.9.9"
+    said := ""
+    ShowUpdateDialog()
+    updateGui.installWanted := true
+    SetTimer(AnswerMessage, 50)
+    try {
+        written := T_DiagLog(() => OnUpdateDownloaded({ status: "error", version: "", text: "No such host`r`nis known." }))
+        Check(InStr(said, "The update could not be downloaded."), "message: <" said ">")
+        Check(InStr(written, "UPDATE failed: The update could not be downloaded. No such host is known.`n"), "log: <" written ">")
+    } finally {
+        SetTimer(AnswerMessage, 0)
+        CloseUpdateDialog()
+    }
+
+    AnswerMessage() {
+        if (box := WinExist("minimize-to-tray ahk_class #32770 ahk_pid " ProcessExist())) {
+            SetTimer(AnswerMessage, 0)
+            said := WinGetText(box)
+            WinClose(box)
+        }
+    }
+}
+Test_HelperThatDoesNotStartIsLogged() {
+    ; No updater-helper.exe lies beside the tests; then one that is no program.
+    answer := ""
+    try {
+        for command in ["check", "download"] {
+            name := command
+            said := T_DiagLog(() => answer := RunUpdateHelper(name, "", (*) => 0))
+            Eq(answer, false, "answer without a helper, " command)
+            Check(InStr(said, "UPDATE-" StrUpper(command) " failed: updater-helper.exe is not there`n"), "log without a helper, " command ": <" said ">")
+        }
+        FileAppend("no program", A_ScriptDir "\updater-helper.exe")
+        said := T_DiagLog(() => answer := RunUpdateHelper("check", "", (*) => 0))
+        Eq(answer, false, "answer with a helper that is no program")
+        Check(RegExMatch(said, "UPDATE-CHECK failed: updater-helper\.exe did not start: (?!Failed attempt)\S"), "log with a helper that is no program: <" said ">")
+    } finally {
+        T_RemoveHelper()
+    }
+}
+Test_InstallingGetsAnAnswerFile() {
+    ; A copy of AutoHotkey in the place of updater-helper.exe runs the script "apply", which writes down the words behind it.
+    out := T_SANDBOX "\words.txt", answerFile := APP_DATA_DIR "\update-apply.txt"
+    FileCopy(A_AhkPath, A_ScriptDir "\updater-helper.exe", true)
+    try FileDelete(A_ScriptDir "\apply")
+    FileAppend('#NoTrayIcon`nwords := ""`nfor word in A_Args`n    words .= word "|"`nFileAppend(words, "' out '.tmp", "UTF-8")`nFileMove("' out '.tmp", "' out '")`n', A_ScriptDir "\apply", "UTF-8")
+    try FileDelete(answerFile)
+    FileAppend("error`n`nof an older try", answerFile, "UTF-8")
+    try {
+        StartInstalling()
+        T_Wait(() => FileExist(out), "the helper was not started")
+        Eq(FileExist(out) ? FileRead(out, "UTF-8") : "", ProcessExist() "|" answerFile "|", "words behind apply")
+        Eq(FileExist(answerFile), "", "the answer of an older try")
+    } finally {
+        T_RemoveHelper()
+        for path in [A_ScriptDir "\apply", answerFile]
+            try FileDelete(path)
     }
 }
 T_StandInHelper(code) {
@@ -2313,17 +2866,25 @@ Test_FailedUpdateCheckIsLogged() {
 }
 Test_UpdateThatCouldNotBeInstalledIsReported() {
     ; updater-helper.exe then starts the app with /updatefailed. The notification cannot be seen
-    ; from here; a line in the log goes with it.
-    logFile := T_SANDBOX "\start\bilbospocketses\minimize-to-tray\tray-diag.log"
+    ; from here; a line in the log goes with it, and with the reason, when the helper has left one.
+    folder := T_SANDBOX "\start\bilbospocketses\minimize-to-tray", logFile := folder "\tray-diag.log", answerFile := folder "\update-apply.txt"
     EnvSet("LOCALAPPDATA", T_SANDBOX "\start")
     EnvSet("MTT_TEST_OUT", T_SANDBOX "\suspended.txt")
     try {
-        for args, expected in Map("", 0, "/updatefailed", 1) {
+        for row in [["", 0, ""], ["/updatefailed", 1, ""], ["/updatefailed", 1, "no downloaded`r`nrelease to apply"]] {
+            args := row[1], expected := row[2]
             try FileDelete(logFile)
+            if (row[3] != "") {
+                DirCreate(folder)
+                FileAppend("error`n`n" row[3], answerFile, "UTF-8-RAW")
+            }
             T_RunToEnd(Format('"{1}" /ErrorStdOut "{2}\start.ahk" {3}', A_AhkPath, A_ScriptDir, args))
             said := FileExist(logFile) ? FileRead(logFile, "UTF-8") : ""
             Check(InStr(said, "==== DiagInit ===="), "test setup: no log of a start with '" args "'")
             Eq(InStr(said, "UPDATE failed: ") ? 1 : 0, expected, "failure reported by a start with '" args "'")
+            if (expected)
+                Check(InStr(said, "this is still version " APP_VERSION (row[3] == "" ? "" : ": no downloaded release to apply") "`n"), "reason '" row[3] "' in the log: <" said ">")
+            Eq(FileExist(answerFile), "", "the answer file after a start with '" args "'")
         }
     } finally {
         EnvSet("LOCALAPPDATA", T_SANDBOX)

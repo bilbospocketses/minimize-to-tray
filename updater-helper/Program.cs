@@ -5,11 +5,11 @@
 //       Is there a newer release?
 //   updater-helper.exe download <result-file> <version>
 //       Download <version>, the release the user was shown. The app keeps running meanwhile.
-//   updater-helper.exe apply <app-pid>
+//   updater-helper.exe apply <app-pid> <result-file>
 //       Wait for the app to exit, install the downloaded release and restart the app. When that
 //       cannot even be started, start the app again as it was, with /updatefailed so that it says so.
 //
-// check and download answer in <result-file> (UTF-8, put in place whole just before exiting):
+// They answer in <result-file> (UTF-8, put in place whole just before exiting; apply only an error):
 //   line 1   ok     check: a newer release exists; download: it is ready to apply
 //            none   there is no newer release
 //            newer  download: a release newer than <version> came out; nothing was downloaded
@@ -49,7 +49,7 @@ internal static class Program
         {
             ["check", var resultFile]                 => await CheckAsync(resultFile),
             ["download", var resultFile, var version] => await DownloadAsync(resultFile, version),
-            ["apply", var pid] when int.TryParse(pid, out var appPid) => await ApplyAsync(appPid),
+            ["apply", var pid, var resultFile] when int.TryParse(pid, out var appPid) => await ApplyAsync(appPid, resultFile),
             _ => Usage(),
         };
     }
@@ -101,7 +101,7 @@ internal static class Program
         }
     }
 
-    private static async Task<int> ApplyAsync(int appPid)
+    private static async Task<int> ApplyAsync(int appPid, string resultFile)
     {
         try
         {
@@ -116,7 +116,14 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"apply failed: {ex.Message}");
+            try
+            {
+                WriteError(resultFile, ex);
+            }
+            catch (Exception)
+            {
+                // The reason is only for the app's log. The app has to come back without it, too.
+            }
             Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, MainExe), "/updatefailed") { UseShellExecute = true });
             return 1;
         }
@@ -157,7 +164,7 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("Usage: updater-helper.exe check <result-file> | download <result-file> <version> | apply <app-pid>");
+        Console.Error.WriteLine("Usage: updater-helper.exe check <result-file> | download <result-file> <version> | apply <app-pid> <result-file>");
         return 2;
     }
 }
