@@ -671,7 +671,7 @@ NotifyTaskFailed(isDead := false, isAdmin := A_IsAdmin) {
               : "Run on login starts a copy that is gone. To repair it, turn on Run as Administrator. You can turn that off again afterwards.")
     else
         NotifyPerson("Windows did not allow the Run on login task to be changed."
-              . (isAdmin ? "" : isOn ? "`nStart minimize-to-tray again, answer Yes to Windows' question, and change it then."
+              . (isAdmin ? "" : isOn ? "`nStart minimize-to-tray again, answer Yes to Windows' question, then change it."
               : "`nTurn on Run as Administrator, change it, then turn that off again."))
 }
 

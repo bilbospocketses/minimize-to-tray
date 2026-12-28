@@ -1535,7 +1535,7 @@ T_GoneText(isAdmin := A_IsAdmin, isOn := false) => isAdmin ? "Run on login does 
     : isOn ? "Run on login starts a copy that is gone. To repair it, start minimize-to-tray again and answer Yes to Windows' question."
     : "Run on login starts a copy that is gone. To repair it, turn on Run as Administrator. You can turn that off again afterwards."
 T_RefusedText(isAdmin := A_IsAdmin, isOn := false) => "Windows did not allow the Run on login task to be changed."
-    . (isAdmin ? "" : isOn ? " Start minimize-to-tray again, answer Yes to Windows' question, and change it then." : " Turn on Run as Administrator, change it, then turn that off again.")
+    . (isAdmin ? "" : isOn ? " Start minimize-to-tray again, answer Yes to Windows' question, then change it." : " Turn on Run as Administrator, change it, then turn that off again.")
 T_Told(log) => RegExMatch(log, "TOLD ([^`n]*)", &found) ? found[1] : ""        ; a notification cannot be seen from here; the log has its text
 T_DeleteLoginTask() {
     svc := ComObject("Schedule.Service")
