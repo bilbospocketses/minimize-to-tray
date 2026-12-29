@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/github/v/release/bilbospocketses/minimize-to-tray?label=release&color=blue" alt="Latest release">
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey" alt="Platform: Windows 10/11">
+  <img src="https://img.shields.io/badge/platform-Windows%2011-lightgrey" alt="Platform: Windows 11">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT">
 </p>
 
@@ -31,15 +31,15 @@ The AutoHotkey runtime is bundled into the executable either way — there's not
 
 When a newer version is published to the [Releases page](https://github.com/bilbospocketses/minimize-to-tray/releases), the always-visible **tray icon gains a small blue dot** in its lower-right corner (and its hover tooltip notes the update), and the **About dialog** shows a matching pulsing blue dot to the left of the theme toggle. Click the dot in the About dialog to open an **update dialog** showing the new version and its release notes (what changed) — then choose **Update now** to download and apply it in place, or **Later** to dismiss. The app keeps running while the update downloads and restarts on the new version once it is ready; if the download fails, it says so and carries on.
 
-The update check runs ~5 seconds after each launch, every 5 minutes in the background, and when you open the About dialog — so the dot appears on its own without opening anything. Once an update has been detected the app stops re-checking (opening About won't fire a redundant check). If a check finds an update while About is open, the dot pops in live.
+The update check runs ~5 seconds after each launch, every 5 minutes in the background, and when you open the About dialog — so the dot appears on its own without opening anything. Once an update has been detected the app stops re-checking (opening About won't fire a redundant check). If a check finds an update while About is open, the dot pops in live. On Windows 10, which is not supported, the app does not check for updates.
 
 ## Removing it
 
 **First, if you use Run on login:** turn it off in the About window before you remove the app. If you turned it on while minimize-to-tray ran as administrator, turn it off while it runs as administrator too: with normal rights Windows does not allow the change, and the app tells you so.
 
-**Installed with the Setup program:** remove it in Windows' Settings under Apps. This shows any windows that are still hidden, and removes the program, its shortcuts and its settings.
+**Installed with the Setup program:** remove it in Windows' Settings under Apps. This shows any windows that are still hidden, and removes the program, its shortcuts and its settings. It also removes the protected copy that [Run as Administrator](#run-as-administrator) makes. If the login task is still there and only an administrator can remove it, the uninstall asks you about it, and then Windows asks for permission.
 
-**Portable copy:** exit it from its tray menu, then delete its folder.
+**Portable copy:** if **Run as Administrator** is on, turn it off, which removes the protected copy. Then exit the app from its tray menu and delete its folder.
 
 **If Windows says at sign-in that it cannot find minimize-to-tray.exe,** the login task was left behind. Open PowerShell as administrator and run:
 
@@ -47,7 +47,7 @@ The update check runs ~5 seconds after each launch, every 5 minutes in the backg
 schtasks /Delete /TN minimize-to-tray /F
 ```
 
-**What can stay:** two small pictures in your temp folder and, for a portable copy, its settings. Once you no longer use any copy of the app, this removes them:
+**What can stay:** for a portable copy, two small pictures in your temp folder and its settings. What can stay of a protected copy is described under [Run as Administrator](#run-as-administrator). Once you no longer use any copy of the app, this removes them:
 
 ```powershell
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LocalAppData\bilbospocketses\minimize-to-tray", 'HKCU:\Software\bilbospocketses\minimize-to-tray', "$env:TEMP\minimize-to-tray-app.png", "$env:TEMP\minimize-to-tray-app-update.ico"
@@ -91,13 +91,34 @@ The About dialog contains:
 
 - App icon + name + version.
 - Trigger reminder.
-- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task. If you use two copies of the app, for example an installed and a portable one, the task keeps starting the copy it was turned on in. To switch to the other copy, turn **Run on login** off and on again in that copy's tray menu. Turning **Run as Administrator** on or off in a copy switches the task to that copy too. Installing the app keeps the task as it is when the app was used before.
-- **Run as Administrator** checkbox (mirrors the tray menu's toggle). When enabled, the app relaunches elevated and future logins start elevated automatically. When disabled, the app relaunches without elevation. Changes are applied on **OK**; closing with X or Escape discards. See [Troubleshooting](#minimizing-fails-on-certain-windows-elevation-mismatch) for when you'd want this.
+- **Run on login** checkbox (mirrors the tray menu's toggle). Managed via a Windows Scheduled Task. If you use two copies of the app, for example an installed and a portable one, the task keeps starting the copy it was turned on in. To switch to the other copy, turn **Run on login** off and on again in that copy's tray menu. Turning **Run as Administrator** on or off changes the task only when it starts this copy, or a copy that no longer exists. Installing the app keeps the task as it is when the app was used before.
+- **Run as Administrator** checkbox (mirrors the tray menu's toggle). When enabled, the app relaunches elevated and future logins start elevated automatically. When disabled, the app relaunches without elevation. Changes are applied on **OK**; closing with X or Escape discards. [More about it](#run-as-administrator) below; see [Troubleshooting](#minimizing-fails-on-certain-windows-elevation-mismatch) for when you'd want this.
 - Clickable GitHub URL.
 - **Light / Dark theme toggle** — a pill in the top-right corner showing ☀ and ☾ side by side; the active mode's glyph is in color, the other grayed out. Click a glyph to pick that mode — every open dialog's body and OS title bar re-style live without reopen. Fresh installs default to your current Windows Apps theme.
 - Pulsing blue update dot to the left of the theme toggle when a newer version is available — click it to review what changed and choose whether to update. The same blue dot also appears on the always-visible tray icon.
 
+### Run as Administrator
+
+While **Run as Administrator** is on, the app runs from a protected copy in `C:\Program Files\minimize-to-tray-protected` that only administrators can change. Windows asks for permission when you start the app and once after each update. Turning the setting off, or uninstalling, removes the copy. Windows may ask for permission for that, too. If you answer No, or answer after the uninstaller has finished, or if a file of the copy is in use, a folder of about 3 MB stays in `C:\Program Files\minimize-to-tray-protected`; nothing starts it, and you can delete it.
+
+On an account that is not an administrator, Windows asks for an administrator's password, also at login. Your settings and windows stay your own.
+
+If you answer No after an update, the app runs with normal rights, and Windows asks again at each login until you answer Yes.
+
+When you turn the setting off, hidden windows stay in the tray. For windows of programs that run as administrator, a second minimize-to-tray stays until you have brought back or closed the last of them.
+
+When you turn the setting on or off and the copy that starts then hangs, end it in Task Manager: the copy before it takes the windows back.
+
+You can also start it once with **Run as administrator** in Explorer's menu. With this setting off, that start runs from the install folder, as before; with it on, from the protected copy.
+
 ## Known limitations
+
+### Run as Administrator: what stays, and what it cannot see
+
+- Before you delete a portable copy, turn the setting off in it; otherwise its protected copy stays in Program Files, and you can delete it by hand.
+- If your Windows profile folder, or the `AppData\Local` folder in it, was moved with a link, the administrator copy cannot read its update answers and the list of hidden windows of an older version.
+- **Run on login** stays with a copy on a drive or share that the administrator copy cannot see, also when that copy is gone. Turn it off and on again to switch it.
+- If you run the uninstaller itself as administrator while the setting is on, the folder `%LocalAppData%\bilbospocketses\minimize-to-tray` stays, with the app's logs and its list of hidden windows, and so do the two small pictures in your temp folder; you can delete them.
 
 ### Middle-click on title bars: pass-through in apps that consume the click
 
@@ -148,7 +169,7 @@ The dump contains window class, title, process name + path, position, Win32 styl
 
 ## Requirements
 
-- Windows 10 or 11 (64-bit).
+- Windows 11 (64-bit).
 
 ## Build from source
 
@@ -170,7 +191,7 @@ The release version lives in two places that must match: `$Version` in `build.ps
 At the end `check-notices.ps1` looks into the packages. The build stops when a license text is missing in one of them, or when `THIRD-PARTY-NOTICES.md` does not name a part that is inside.
 
 Requirements:
-- Windows PowerShell 5.1+ (ships with Windows 10/11) or PowerShell 7+.
+- Windows PowerShell 5.1+ (ships with Windows 11) or PowerShell 7+.
 - .NET 10 SDK (to compile the `updater-helper` companion .exe and to host the project-pinned `vpk` Velopack CLI).
 - Internet access for the first build (NuGet packages). The AutoHotkey runtime and Ahk2Exe are vendored.
 

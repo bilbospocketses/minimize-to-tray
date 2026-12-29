@@ -11,10 +11,12 @@
 ;   noshow      can be hidden but refuses to be shown again
 ;   closeothers showing any window again closes all the others in this process
 ;   shell       windows of class WorkerW, like the desktop's
-;   island, frame, frame32, scaffold, nested, inside, document, ghost, popup
+;   island, frame, frame32, scaffold, nested, inside, document, ghost, popup, store
 ;               windows that answer the question for the title bar as real programs do (see hitTests).
 ;               The window's properties "mtt-test-down" and "mtt-test-up" count the middle clicks on
-;               a title bar that reach the program
+;               a title bar that reach the program. With the property "mtt-test-from" on its window such a
+;               program is slow to answer once: it sends the question for a hand-over in the name of that
+;               window to the one in "mtt-test-main", and answers 200 ms later
 ;   slow        takes 0.6 s for each answer to WM_NULL. The window's property "mtt-test-answers" counts them
 ;   hang        freezes on message 0x8001, for a minute or until the event "mtt-test-wake-<pid>" is set.
 ;               The window's property "mtt-test-frozen" is 1 while it is frozen and 2 after that
@@ -23,6 +25,10 @@
 ;               gets three lines of times in ms: waits of 200 ms, the clicks, waits of 200 ms again
 ;   closing     no windows to hide: creates a hidden window and closes it, every <x> ms and <y> times, and
 ;               exits. The window whose handle is <title> counts them in its property "mtt-test-closed"
+;   copy        plays another running copy of the app, the one whose path is <title>: its main window and its
+;               stub window. It does nothing by itself but close when it is asked to; the stub window's
+;               properties "mtt-test-HandOver.v1" and "mtt-test-Done.v1" hold who sent that message last,
+;               "mtt-test-messages" how many came
 SetWinDelay(-1)
 
 global mode  := A_Args[1]
@@ -44,6 +50,7 @@ global hitTests := Map(
     "document", { cls: "mtt-hit-test", top: 1, child: 2, childStyle: 0x00C00000 },     ; WS_CAPTION: several documents in one window
     "popup",    { cls: "Xaml_WindowedPopupClass", top: 1 },      ; a menu or a tooltip in a window of its own
     "slow",     { cls: "mtt-hit-test", top: 2 },
+    "store",    { cls: "ApplicationFrameWindow", top: 2 },      ; the frame of a Store app, with no app inside
     "ghost",    { cls: "Ghost", top: 2 })       ; a program's own window with the class name of Windows' stand-in for a frozen one
 global hitAnswers := Map()      ; window -> its answer
 
@@ -65,6 +72,16 @@ if (mode = "closing") {
         DllCall("SetPropW", "Ptr", Integer(A_Args[4]), "Str", "mtt-test-closed", "Ptr", A_Index)
     }
     ExitApp
+}
+if (mode = "copy") {
+    DetectHiddenWindows(true)
+    WinSetTitle(A_Args[4], "ahk_id " A_ScriptHwnd)
+    global stub := Gui(, "minimize-to-tray-stub")
+    for name in ["HandOver.v1", "Done.v1"]
+        OnMessage(DllCall("RegisterWindowMessageW", "Str", "minimize-to-tray." name, "UInt"), NoteSender.Bind(name))
+    DllCall("SetPropW", "Ptr", stub.Hwnd, "Str", "mtt-test-ready", "Ptr", 1)
+    Persistent()
+    return
 }
 if (mode = "nohide" || mode = "noshow")
     OnMessage(0x0046, OnPosChanging)     ; WM_WINDOWPOSCHANGING
@@ -108,6 +125,12 @@ MiddleClick() {
 }
 
 Wait200() => DllCall("Sleep", "UInt", 200)
+
+NoteSender(name, from, *) {
+    DllCall("SetPropW", "Ptr", stub.Hwnd, "Str", "mtt-test-messages", "Ptr", DllCall("GetPropW", "Ptr", stub.Hwnd, "Str", "mtt-test-messages", "Ptr") + 1)
+    DllCall("SetPropW", "Ptr", stub.Hwnd, "Str", "mtt-test-" name, "Ptr", from)
+    return 0
+}
 
 OnPosChanging(wParam, lParam, msg, hwnd) {
     if (!armed || !wins.Has(hwnd))
@@ -173,6 +196,11 @@ MakeHitTestWindow(title, x, y) {
 
 AnswerHitTest(hwnd, msg, wParam, lParam) {
     msg &= 0xFFFFFFFF       ; the upper half of the slot is undefined
+    if (msg = 0 && (from := DllCall("RemovePropW", "Ptr", hwnd, "Str", "mtt-test-from", "Ptr"))) {     ; WM_NULL
+        DllCall("PostMessageW", "Ptr", DllCall("GetPropW", "Ptr", hwnd, "Str", "mtt-test-main", "Ptr")
+            , "UInt", DllCall("RegisterWindowMessageW", "Str", "minimize-to-tray.HandOver.v1", "UInt"), "Ptr", from, "Ptr", 0)
+        DllCall("Sleep", "UInt", 200)
+    }
     if (msg = 0x0084 && hitAnswers.Has(hwnd))       ; WM_NCHITTEST
         return hitAnswers[hwnd]
     if (msg = 0 && mode = "slow") {         ; WM_NULL

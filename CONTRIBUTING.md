@@ -4,7 +4,7 @@ Thanks for your interest. This document covers the essentials for building from 
 
 ## Prerequisites
 
-- **Windows 10 or 11 (64-bit)** — Win32 / Shell_NotifyIcon / WinEvent hooks are the runtime surface
+- **Windows 11 (64-bit)** — Win32 / Shell_NotifyIcon / WinEvent hooks are the runtime surface
 - **.NET 10 SDK** (used to build `updater-helper.exe` and to host the project-pinned `vpk` tool). Install from [dotnet.microsoft.com](https://dotnet.microsoft.com/download)
 - **PowerShell 5.1+** (ships with Windows) or PowerShell 7+ — used to run `build.ps1`
 
@@ -32,7 +32,8 @@ vendored AutoHotkey v2 interpreter — no system AHK install required:
 
 `tests/run-tests.ahk` calls the script's real functions against windows of a helper process. It
 moves the mouse and opens windows, so run it on a Windows machine or VM nobody is using. It exits
-with the number of failed tests and writes `tests\results.txt`:
+with the number of failed tests and writes `tests\results.txt`. With 99 it did not start, because it
+runs elevated while your *Run as Administrator* is on:
 
 ```powershell
 & '.\dependencies\autohotkey\v2.0.35\AutoHotkey64.exe' /ErrorStdOut .\tests\run-tests.ahk
@@ -59,7 +60,7 @@ docs/plans/                 Implementation plans
 
 - **AHK v2** — embrace Map/Array, prefer `try` over uninitialized-variable hazards, ASCII-only source (em-dashes / smart quotes break some parsers via Win-1252 mangling)
 - **C# 14 / .NET 10** features welcome — pattern matching, records, primary constructors, collection expressions
-- **PowerShell 5.1 compatible** — `build.ps1` and `check-notices.ps1` run on stock Windows 10/11 without pwsh 7+. No `&&` / `||` pipeline chain, no ternary, no null-coalescing
+- **PowerShell 5.1 compatible** — `build.ps1` and `check-notices.ps1` run on stock Windows 11 without pwsh 7+. No `&&` / `||` pipeline chain, no ternary, no null-coalescing
 - **No `Console.WriteLine` in the helper** for diagnostic output — it answers through a result file (format at the top of `updater-helper/Program.cs`). Use `Console.Error.WriteLine` for diagnostics
 
 ## License texts
@@ -112,7 +113,7 @@ Do not include AI-generated attribution lines in commit messages.
 Open an issue on GitHub with:
 
 - Expected vs actual behavior
-- OS version (Windows 10/11) and build
+- Windows 11 version and build
 - App version (visible in About dialog)
 - Steps to reproduce
 - Any console output from `updater-helper.exe` if relevant to an update issue

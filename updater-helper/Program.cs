@@ -16,10 +16,12 @@
 //            error  see the message
 //   line 2   the version (ok, newer)
 //   line 3.. the release notes (ok, newer) or the message (error)
+// They make its folder when it is missing, and delete answers in it that are older than a day.
 //
 // A file rather than stdout: the app can poll for it instead of blocking on a pipe, and stdout of
 // a process with no console is written in the ANSI code page, which loses characters.
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Velopack;
@@ -140,6 +142,11 @@ internal static class Program
         {
             // already gone
         }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 5)
+        {
+            // ERROR_ACCESS_DENIED: an app with administrator rights that this process does not have. It
+            // does not run from the install folder, so there is nothing to wait for.
+        }
         catch (TimeoutException)
         {
             // Stuck on exit: Velopack ends it, and the next start rescues its hidden windows.
@@ -157,9 +164,26 @@ internal static class Program
 
     private static void WriteResult(string resultFile, string status, string version, string text)
     {
+        // An app with administrator rights writes and deletes nothing in this folder, so that is done here.
+        var folder = Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(resultFile))!);
+        DeleteOldAnswers(folder);
         var temp = resultFile + ".tmp";
         File.WriteAllText(temp, $"{status}\n{version}\n{text}", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(temp, resultFile, overwrite: true);
+    }
+
+    // A younger one can belong to a check that another copy of the app is making now.
+    private static void DeleteOldAnswers(DirectoryInfo folder)
+    {
+        try
+        {
+            foreach (var answer in folder.EnumerateFiles("update-*.txt").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1)))
+                answer.Delete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not worth failing for: the next answer tries again.
+        }
     }
 
     private static int Usage()

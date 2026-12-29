@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.42] - 2026-12-29
+
+### Removed
+- **Windows 10 is no longer supported.** From this version on the app is made for Windows 11 and tested only there. On Windows 10 it no longer looks for updates. Versions before this one still offer updates there.
+
+### Changed
+- **Turning *Run as Administrator* on or off no longer takes *Run on login* away from another copy.** The login task changes only when it starts this copy, or a copy that no longer exists. To switch it to this copy, turn *Run on login* off and on again.
+- **With *Run as Administrator* on, the app runs from a protected copy** in `C:\Program Files\minimize-to-tray-protected` that only administrators can change. Windows asks once more after each update. Turning the setting off, or uninstalling, removes the copy. The README says what can stay.
+- **Hidden windows stay in the tray when you turn *Run as Administrator* on or off.** Before, the app asked about them in the dialog for windows left hidden. For windows of programs that run as administrator, a second copy of the app stays until the last of them is back or closed.
+- **With *Run as Administrator* on, the browser, the update check and the installation of an update run with your normal rights.**
+
+### Fixed
+- **A window that closes, or that its own program hides, just while it is being hidden** no longer gets a tray icon for a moment.
+- **On an account that uses an administrator's password for *Run as Administrator*,** the app keeps your settings, your list of hidden windows and your login task. It took those of the administrator's account.
+
 ## [1.0.41] - 2026-12-27
 
 ### Fixed
