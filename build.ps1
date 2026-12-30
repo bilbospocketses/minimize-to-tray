@@ -16,7 +16,7 @@
     required. Per the project's Local-Dependencies-Only policy: a fresh clone
     can build this repo.
 
-    PowerShell 5.1 compatible -- runs on stock Windows 10/11 without requiring
+    PowerShell 5.1 compatible -- runs on stock Windows 11 without requiring
     pwsh 7+ installation.
 
 .PARAMETER Version
@@ -39,7 +39,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.41',
+    [string]$Version = '1.0.42',
     [switch]$SkipHelper
 )
 
