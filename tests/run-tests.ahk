@@ -3593,12 +3593,12 @@ Test_CopyThatIsToGoIsNotMine() {
         Eq(FileExist(place ".leaving") ? T_RightsAt(place ".leaving") : "not there", T_AsWindowsSays("O:" UserSid() "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;OW)"), "owner and list of the file that the removal opens")
         T_Wait(() => !DirExist(place "\data"), "test setup: the removal does not try")
         Eq(T_Names(place), "minimize-to-tray.exe source.txt", "test setup: files that are held")
-        for file in held
-            file.Close()
+        for opened in held
+            opened.Close()
         T_Wait(() => !DirExist(place), "the folder is still there after its last file is free")
     } finally {
-        for file in held
-            file.Close()
+        for opened in held
+            opened.Close()
         T_Wait(T_RemovalHasEnded, "test setup: the removal still runs")
         DirDelete(programs, true)
     }
