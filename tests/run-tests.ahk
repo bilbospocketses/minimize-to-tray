@@ -4426,8 +4426,8 @@ T_Waited(command, start, close := Release) {
     ; The exit code, or what AskForRights() reads after a failure: the number and Windows' text.
     try return "ended with " RunWaitWithBoxes(command, A_WinDir, start, close)
     catch as e {
-        number := A_LastError
-        return "failed with " number " " e.Extra
+        code := A_LastError
+        return "failed with " code " " e.Extra
     }
 }
 Test_StartOfTheOwnFileLetsWindowsShowBoxes() {
@@ -4459,10 +4459,10 @@ Test_ExitCodeOfTheOwnFileIsTheProgramsOwn() {
 Test_MessagesAreAnsweredWhileTheOwnFileRuns() {
     ; The other program ends only once a function of this script has run for one of its messages; without that it gives up and ends with 9.
     ; What comes in the first half second does not count: that can still be before the wait.
-    answered := T_SANDBOX "\answered", child := T_SANDBOX "\asks.ahk", number := MessageNumber("Test.v1"), since := 0, pid := 0
+    answered := T_SANDBOX "\answered", child := T_SANDBOX "\asks.ahk", message := MessageNumber("Test.v1"), since := 0, pid := 0
     T_File(child, "#NoTrayIcon`nLoop 400 {`n    if FileExist(A_Args[1])`n        ExitApp(7)`n    DllCall('PostMessageW', 'Ptr', Integer(A_Args[2]), 'UInt', Integer(A_Args[3]), 'Ptr', 0, 'Ptr', 0)`n    Sleep(50)`n}`nExitApp(9)`n")
     starts(info) {
-        Run(Format('"{1}" "{2}" "{3}" {4} {5}', A_AhkPath, child, answered, A_ScriptHwnd, number), , , &made)
+        Run(Format('"{1}" "{2}" "{3}" {4} {5}', A_AhkPath, child, answered, A_ScriptHwnd, message), , , &made)
         pid := made, T_Pids.Push(pid)
         NumPut("Ptr", DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", pid, "Ptr"), info, 104)      ; SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION
         since := A_TickCount
@@ -4473,10 +4473,10 @@ Test_MessagesAreAnsweredWhileTheOwnFileRuns() {
             FileAppend("", answered)
         return 0
     }
-    OnMessage(number, answer)
+    OnMessage(message, answer)
     try said := T_Waited('"C:\a.exe"', starts)
     finally
-        OnMessage(number, answer, 0)
+        OnMessage(message, answer, 0)
     Eq(said, "ended with 7", "the program that waits for an answer to its messages")
     T_EndCopy({ pid: pid })
 }
@@ -4518,8 +4518,8 @@ Test_NumberOfTheFailureIsNotLost() {
     Eq(T_Waited('"C:\a.exe"', T_Handle(T_ThisProcess(0x1000)), close), "failed with 5 " T_WindowsText(5), "a failed wait")
     Eq(T_Waited('"C:\a.exe"', T_Handle(T_EventThatIsSet("mtt-test-number-" ProcessExist())), close), "failed with 6 " T_WindowsText(6), "no exit code")
     for code, wanted in Map(5, 5, 1223, 1223, 0, 1359) {
-        number := code
-        Eq(T_Waited('"C:\a.exe"', (*) => (A_LastError := number, 0)), "failed with " wanted " " T_WindowsText(wanted), "Windows starts nothing and says " code)
+        given := code
+        Eq(T_Waited('"C:\a.exe"', (*) => (A_LastError := given, 0)), "failed with " wanted " " T_WindowsText(wanted), "Windows starts nothing and says " code)
     }
     A_LastError := 1223
     Eq(T_Waited('"C:\a.exe"', (*) => 0), "failed with 1359 " T_WindowsText(1359), "Windows starts nothing and says no number")

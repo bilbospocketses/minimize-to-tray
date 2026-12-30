@@ -1064,18 +1064,18 @@ RunWaitWithBoxes(command, folder, start := ShellStart, close := Release) {
     while ((state := DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt")) == 258)       ; WAIT_TIMEOUT
         Sleep(10)                   ; meanwhile this copy's window answers, see OnHandOver()
     known := (state == 0) && DllCall("GetExitCodeProcess", "Ptr", handle, "Int*", &code := 0)
-    number := known ? 0 : A_LastError
+    failure := known ? 0 : A_LastError
     close([handle])
     if (!known)
-        Fail(number == 1223 ? 0 : number)
+        Fail(failure == 1223 ? 0 : failure)
     return code
 
-    Fail(number) {
+    Fail(code) {
         ; A_LastError comes last: whatever is called before the throw can change it.
-        number := number ? number : 1359        ; ERROR_INTERNAL_ERROR
-        failure := OSError(number, , RegExReplace(OSError(number).Message, "^\(\S+\)\s*|\s+$"))
-        A_LastError := number
-        throw failure
+        code := code ? code : 1359              ; ERROR_INTERNAL_ERROR
+        problem := OSError(code, , RegExReplace(OSError(code).Message, "^\(\S+\)\s*|\s+$"))
+        A_LastError := code
+        throw problem
     }
 }
 
