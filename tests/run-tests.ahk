@@ -4054,21 +4054,25 @@ Test_RestCopyDoesNothingElse() {
     }
 }
 Test_RestCopySeesTheSettingGoOff() {
-    ; With normal rights Windows refuses the task, and the log says so: that is how this row sees the try.
+    ; With normal rights Windows refuses the task, and the log says so: that is how this row sees the try. The file for it is there by then.
     if (!T_NormalRights())
         return
     pair := T_Pair("rest 2")
     try {
         T_BecomeRest(pair, "mtt of the rest")
         Eq(T_DiagLog(LookAtSetting), "", "log with the setting on")
+        Eq(FileExist(pair.place ".logon"), "", "the file of the next logon with the setting on")
         T_Setting(0)
         Check(InStr(T_DiagLog(LookAtSetting), "REST the task"), "no try to make the task with the setting off")
+        Check(FileExist(pair.place ".logon"), "the file of the next logon is not there after the try")
         Eq(T_DiagLog(LookAtSetting), "", "log of the look after that")
         restCopy.notBefore := 0
         Check(InStr(T_DiagLog(LookAtSetting), "REST the task"), "no second try after a while")
         restCopy.notBefore := 0, T_Setting(1)
         Eq(T_DiagLog(LookAtSetting), "", "log with the setting on again")
     } finally {
+        try FileDelete(pair.place ".logon")
+        Check(!FileExist(pair.place ".logon"), "test setup: the file of the next logon could not be deleted")
         try RegDeleteKey(whose.adminRoot)
     }
 }
@@ -6813,9 +6817,9 @@ Test_MakingTheCopyComesBeforeItsLoginTask() {
         DeleteTask(SCHED_TASK_NAME)
     }
     code := StrReplace(FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`r"), at := InStr(code, "`nMakeAndStart() {"), code := SubStr(code, at, InStr(code, "`n}", , at) - at), at := 0
-    for step in ['LoginTaskIsElevated(MyPath()) && (code := SetLoginTask(, "off"))', "DeleteTask(RemovalTaskName(whose.sid))", "WriteProtectedCopy("
+    for step in ['LoginTaskIsElevated(MyPath()) && (code := SetLoginTask(, "off"))', "DeleteTask(RemovalTaskName(whose.sid))", "WriteProtectedCopy(whose.sid, , whose.programs, , , made, held).error"
         , 'return (RemoveNewCopy(made), LoginTaskIsElevated(MyPath()) && SetLoginTask(, "off"), code)', "code := SetLoginTask())", "return (RemoveNewCopy(made), code)", "StartHidden("
-        , 'SetLoginTask(, "off"), RemoveNewCopy(made), ErrorNumber(e)'] {
+        , 'SetLoginTask(, "off"), RemoveNewCopy(made), ErrorNumber(e)', "EndRemovals(held)", "} finally`n        Release(held)"] {
         next := InStr(code, step, , at + 1)
         Check(next, "not in its place: " step)
         at := next ? next : at
