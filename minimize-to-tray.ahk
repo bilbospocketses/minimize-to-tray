@@ -972,6 +972,7 @@ GoOnHere(answer, ask := AskForRights) {
         return
     if (code := DeleteTask(RemovalTaskName(whose.sid)))
         EndFailed(code)         ; the folder would go at the next logon
+    DeleteLogonFile()
     DeleteLeftOverFiles(whose.sid, whose.programs), DeleteOneShotTasks()
     whose.say := (answer == "run and ask") ? 8 : 0
 }
@@ -1045,19 +1046,23 @@ MakeAndStart() {
     ; An elevated copy with the setting on makes the protected copy and starts it. Returns 0, or the error.
     ; First of all a login task that starts this program with highest rights becomes a normal one: any program of
     ; the person can change this one, and no failure may leave such a task. Once the copy is there, the task is for that.
-    ; When the copy was not there before, a failure leaves nothing of it.
-    made := []
+    ; When the copy was not there before, a failure leaves nothing of it. A removal that was on its way goes on then.
+    made := [], held := []
     if (LoginTaskIsElevated(MyPath()) && (code := SetLoginTask(, "off")))
         return code
-    if ((code := DeleteTask(RemovalTaskName(whose.sid))) || (code := WriteProtectedCopy(whose.sid, , whose.programs, , , made).error))
-        return (RemoveNewCopy(made), LoginTaskIsElevated(MyPath()) && SetLoginTask(, "off"), code)       ; once more: the first look can have failed
-    if (code := SetLoginTask())
-        return (RemoveNewCopy(made), code)
-    try
-        StartHidden(ProtectedProgram(), '"' ProtectedProgram() '" /elevating' (HasArg("/updatefailed") ? " /updatefailed" : ""))
-    catch as e
-        return (SetLoginTask(, "off"), RemoveNewCopy(made), ErrorNumber(e))
-    return 0
+    try {
+        if ((code := DeleteTask(RemovalTaskName(whose.sid))) || (code := WriteProtectedCopy(whose.sid, , whose.programs, , , made, held).error))
+            return (RemoveNewCopy(made), LoginTaskIsElevated(MyPath()) && SetLoginTask(, "off"), code)       ; once more: the first look can have failed
+        if (code := SetLoginTask())
+            return (RemoveNewCopy(made), code)
+        try
+            StartHidden(ProtectedProgram(), '"' ProtectedProgram() '" /elevating' (HasArg("/updatefailed") ? " /updatefailed" : ""))
+        catch as e
+            return (SetLoginTask(, "off"), RemoveNewCopy(made), ErrorNumber(e))
+        EndRemovals(held)
+        return 0
+    } finally
+        Release(held)
 }
 
 PassOn(start := StartHidden) {
@@ -1166,22 +1171,26 @@ AskAboutSource() {
 ; %ProgramFiles%\minimize-to-tray-protected\<SID of the person> holds minimize-to-tray.exe, source.txt
 ; (the program it was made from) and data\. What goes wrong here comes back as Windows' error number,
 ; never as an exception.
+; Beside that folder lies <SID>.leaving while it is to go, and <SID>.logon while the task for the next logon waits. A removal has to open
+; its file at each try (AllowRemoval), and whoever makes the copy anew holds both before the first write (HoldRemovals). So no removal
+; touches what was made after it. One that is cut or gives up leaves its file: alone it does nothing, and the next making or removal deletes it.
 
-WriteProtectedCopy(sid, me := A_ScriptFullPath, programs := ProgramFilesFolder, rights := ProtectedRights, rename := RenameFile, made := []) {
+WriteProtectedCopy(sid, me := A_ScriptFullPath, programs := ProgramFilesFolder, rights := ProtectedRights, rename := RenameFile, made := [], held := 0) {
     ; Makes the copy, or makes it anew. Returns { error, step }; error is 0 once it is in place, else
     ; step says where it failed. Always both files anew: one that is there already can have rights of
     ; its own. source.txt comes last: a cut leaves a whole copy or one that counts as nobody's.
     ; made: gets the folders that were not there before, the innermost first (RemoveNewCopy).
-    step := "folder", fresh := "", exe := "", old := ""
+    ; held: gets what HoldRemovals() holds, for a caller that has more to do; without it that ends here.
+    step := "folder", fresh := "", exe := "", old := "", endsHere := !held, held := held || []
     try {
         place := ProtectedFolder(sid, programs), lists := rights(sid)
+        step := "removal"
+        HoldRemovals(place, held)
         step := "owner"
         if (code := SetOwnerOfNewFiles(lists.owner))
             throw OSError(code)
         step := "rights"
-        for folder in [[RegExReplace(place, "\\[^\\]+$"), lists.top], [place, lists.person], [place "\data", lists.data]]
-            if (MakeFolder(folder*))
-                made.InsertAt(1, folder[1])
+        Tries(MakeFolders)      ; a removal that ends just now can still take the empty folder above away
         step := "reading"
         source := RealPath(me), bytes := FileRead(me, "RAW")        ; what is read here is what gets there
         if (source == "")
@@ -1196,6 +1205,8 @@ WriteProtectedCopy(sid, me := A_ScriptFullPath, programs := ProgramFilesFolder, 
         Tries(Exchange)
         old := "", step := "source"
         Tries((*) => rename(fresh ".txt", place "\source.txt", true))
+        if (endsHere)
+            EndRemovals(held)
         return { error: 0, step: "" }
     } catch as e {
         answer := { error: ErrorNumber(e), step: step }
@@ -1206,7 +1217,15 @@ WriteProtectedCopy(sid, me := A_ScriptFullPath, programs := ProgramFilesFolder, 
         try FileDelete(fresh ".exe")
         try FileDelete(fresh ".txt")
     }
+    if (endsHere)
+        Release(held)
     return answer
+
+    MakeFolders(*) {
+        for folder in [[RegExReplace(place, "\\[^\\]+$"), lists.top], [place, lists.person], [place "\data", lists.data]]
+            if (MakeFolder(folder*))
+                made.InsertAt(1, folder[1])
+    }
 
     Exchange(try_) {
         ; The old program can be running: Windows lets it be renamed then, not replaced.
@@ -1244,9 +1263,10 @@ RemoveNewCopy(made) {
 ProtectedCopyIsMine(sid, me := A_ScriptFullPath, programs := ProgramFilesFolder) {
     ; Whether the person's protected copy was made from this program as it is now. In doubt it was not. source.txt has
     ; to say the same as WriteProtectedCopy() would write now: a protected copy follows no link from a folder that was moved.
+    ; One that is to go is nobody's, also while a file of it is held.
     try {
         place := ProtectedFolder(sid, programs)
-        return SameText(FileRead(place "\source.txt", "UTF-8"), RealPath(me) || me)
+        return !FileExist(place ".leaving") && SameText(FileRead(place "\source.txt", "UTF-8"), RealPath(me) || me)
             && SameBytes(FileRead(place "\minimize-to-tray.exe", "RAW"), FileRead(me, "RAW"))
     } catch
         return false
@@ -1263,18 +1283,73 @@ DeleteLeftOverFiles(sid, programs := ProgramFilesFolder) {
     }
 }
 
-RemoveProtectedCopy(sid, programs := ProgramFilesFolder) {
+RemoveProtectedCopy(sid, programs := ProgramFilesFolder, isOff := 0) {
     ; Starts what removes the folder once this program has ended: up to 20 tries, a second apart, then
-    ; the folder above, which goes only when it is empty. Returns 0 once that runs.
+    ; the folder above, which goes only when it is empty. Returns 0 once that runs, or when the setting is on again.
+    ; isOff is asked while <SID>.leaving is there and nobody else can open it. Whoever has turned the setting on looks for that file
+    ; afterwards. So either this copy sees the setting on, or the other one sees the file, and source.txt goes before a new one can come.
+    handle := 0
     try {
         place := RemovableFolder(sid, programs), system := SystemFolder()
+        Tries((*) => handle := AllowRemoval(place ".leaving"))
+        if (isOff && !isOff()) {
+            EndRemovals([handle])
+            return 0
+        }
+        try FileDelete(place "\source.txt")     ; a copy that waits for this one sees it (SourceState)
+        Release([handle])
         ; /d: no commands from the registry. /e:on and /v:off: what the registry says about these two
         ; does not count. /s: cmd takes away the first and the last quote and leaves the others.
-        StartHidden(system "\cmd.exe", '"' system '\cmd.exe" /d /e:on /v:off /s /c "(for /l %i in (1,1,20) do if exist "' place '\" (rd /s /q "' place
-            . '" & if exist "' place '\" "' system '\ping.exe" -n 2 127.0.0.1 >nul)) & rd "' RegExReplace(place, "\\[^\\]+$") '""')
+        ; <: cmd holds the file during that try. When it cannot open it, it leaves the command out.
+        StartHidden(system "\cmd.exe", '"' system '\cmd.exe" /d /e:on /v:off /s /c "(for /l %i in (1,1,20) do if exist "' place '.leaving" if exist "' place '\" (rd /s /q "' place
+            . '" <"' place '.leaving" & if exist "' place '\" "' system '\ping.exe" -n 2 127.0.0.1 >nul)) & if not exist "' place '\" (del /q "' place '.leaving" & rd "'
+            . RegExReplace(place, "\\[^\\]+$") '")"')
         return 0
     } catch as e
         return ErrorNumber(e)
+}
+
+AllowRemoval(path) {
+    ; Puts the file there that a removal has to open. Returns its handle: until that is closed, nobody else can open the file. The
+    ; system and Administrators everything, its owner (OW), who is Administrators, reads, and nobody else can even open it. Throws an OSError.
+    if (!DllCall("advapi32\ConvertStringSecurityDescriptorToSecurityDescriptorW", "Str", "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;OW)", "UInt", 1, "Ptr*", &rights := 0, "Ptr", 0))
+        throw OSError()
+    attributes := Buffer(24, 0)                     ; SECURITY_ATTRIBUTES (x64)
+    NumPut("UInt", attributes.Size, attributes), NumPut("Ptr", rights, attributes, 8)
+    handle := DllCall("CreateFileW", "Str", path, "UInt", 0x10000, "UInt", 0, "Ptr", attributes, "UInt", 4, "UInt", 0x80, "Ptr", 0, "Ptr")     ; DELETE, OPEN_ALWAYS
+    code := A_LastError
+    DllCall("LocalFree", "Ptr", rights)
+    if (handle == -1)
+        throw OSError(code)
+    return handle
+}
+
+HoldRemovals(place, held) {
+    ; For whoever makes the copy in this folder: no removal goes on until Release(), and none ever after EndRemovals(). A try that runs
+    ; just now is waited for. held gets the handles. Throws an OSError.
+    for path in [place ".leaving", place ".logon"]
+        Tries(Hold.Bind(path))
+
+    Hold(path, *) {
+        ; To delete it, shared with those alone who want to delete it, too: another copy that makes the same folder, but not cmd, which reads.
+        handle := DllCall("CreateFileW", "Str", path, "UInt", 0x10000, "UInt", 4, "Ptr", 0, "UInt", 3, "UInt", 0x80, "Ptr", 0, "Ptr")      ; DELETE, OPEN_EXISTING
+        if (handle != -1)
+            held.Push(handle)
+        else if (A_LastError != 2 && A_LastError != 3)      ; ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND: nothing is to be removed
+            throw OSError()
+    }
+}
+
+DeleteLogonFile() {
+    ; For a protected copy, once the task of the next logon is deleted.
+    try FileDelete(ProtectedFolder(whose.copyOf, whose.programs) ".logon")
+}
+
+EndRemovals(held) {
+    ; Deletes the files of these handles, and closes them.
+    for handle in held
+        DllCall("SetFileInformationByHandle", "Ptr", handle, "Int", 4, "UChar*", 1, "UInt", 1)      ; FileDispositionInfo
+    Release(held), held.Length := 0
 }
 
 ProtectedFolder(sid, programs) {
@@ -1710,7 +1785,7 @@ HandleRunAsAdminToggle(newValue, remove := DeleteTask, compiled := A_IsCompiled)
             if (code := remove(RemovalTaskName(whose.copyOf)))
                 SetRunAsAdmin(0)
             else
-                FollowLoginTask(true, compiled)
+                DeleteLogonFile(), FollowLoginTask(true, compiled)
         }
         if (code)
             ShowAdminText("off again", code)
@@ -4789,10 +4864,11 @@ Leaving() {
         return              ; that one reads the setting once more at its own end
     SetLoginTask()          ; before the program it starts goes; mostly that is done already
     DeleteOneShotTasks()
-    try FileDelete(ProtectedFolder(whose.copyOf, whose.programs) "\source.txt")       ; a copy that waits for this one sees it (SourceState)
-    code := RemoveProtectedCopy(whose.copyOf, whose.programs)
-    if (!code)
-        code := DeleteTask(RemovalTaskName(whose.copyOf))
+    code := RemoveProtectedCopy(whose.copyOf, whose.programs, SettingIsOff)
+    if (code && SettingIsOff())
+        try FileDelete(ProtectedFolder(whose.copyOf, whose.programs) "\source.txt")       ; nothing is removed, but the copy is nobody's
+    if (!code && !(code := DeleteTask(RemovalTaskName(whose.copyOf))))
+        DeleteLogonFile()
     if (code)
         DiagLog("LEAVING failed: error " code)
 }
@@ -4926,7 +5002,7 @@ RemovalTask(sid, programs := whose.programs) {
     task.Triggers.Create(9).UserId := sid       ; TASK_TRIGGER_LOGON
     action := task.Actions.Create(0)            ; TASK_ACTION_EXEC
     action.Path := system "\cmd.exe"
-    action.Arguments := '/d /c rd /s /q "' place '" & if not exist "' place '" (rd "' RegExReplace(place, "\\[^\\]+$")
+    action.Arguments := '/d /c rd /s /q "' place '" <"' place '.logon" & if not exist "' place '" (del /q "' place '.logon" & rd "' RegExReplace(place, "\\[^\\]+$")
         . '" & "' system '\schtasks.exe" /delete /tn ' RemovalTaskName(sid) ' /f)'
     task.Settings.DisallowStartIfOnBatteries := false
     task.Settings.StopIfGoingOnBatteries := false
@@ -4938,9 +5014,11 @@ RemovalTaskRights(sid) => "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;" sid ")"
 
 MakeRemovalTask(sid) {
     ; Returns 0, or the error.
-    try
+    try {
+        path := RemovableFolder(sid, whose.programs) ".logon"
+        Tries((*) => Release([AllowRemoval(path)]))
         RegisterTask(RemovalTaskName(sid), RemovalTask(sid), "S-1-5-18", 5, RemovalTaskRights(sid))
-    catch as e
+    } catch as e
         return ErrorNumber(e)
     return 0
 }

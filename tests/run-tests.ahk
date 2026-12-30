@@ -171,6 +171,12 @@ T_RunAll() {
         Test_ProtectedCopyIsRemoved,
         Test_RemovalLeavesOtherFilesAlone,
         Test_RemovalTakesOnlyASid,
+        Test_RemovalNeverTouchesALaterCopy,
+        Test_RemovalGoesOnWhenTheNextCopyFails,
+        Test_LastChoiceOfSeveralCounts,
+        Test_CopyThatIsToGoIsNotMine,
+        Test_SettingThatIsOnAgainStopsTheRemoval,
+        Test_TaskForTheNextLogonNeedsItsFile,
         Test_ErrorNumberIsNeverZero,
         Test_NormalCopyHandsItsWindowsOver,
         Test_ProtectedCopyTakesTheWindowsOver,
@@ -3486,6 +3492,166 @@ Test_RemovalTakesOnlyASid() {
         DirDelete(programs, true)
     }
 }
+; Rows for a removal that still tries while the next copy is made: a file in the folder is held, so the first tries cannot be enough.
+T_StartRemoval(programs) {
+    ; Returns once a try has taken the program away.
+    exe := T_Place(programs) "\minimize-to-tray.exe"
+    Eq(RemoveProtectedCopy(T_Sid(), (*) => programs), 0, "answer of the removal")
+    T_Wait(() => !FileExist(exe), "the program is not removed")
+}
+Test_RemovalNeverTouchesALaterCopy() {
+    ; The file is free again in the middle of the making: the new program is there, its text not yet.
+    programs := T_Programs("later copy"), place := T_Place(programs), me := T_File(programs "\me.exe", "program")
+    held := "", moment := "not reached"
+    Look(from, to, replace) {
+        if (moment == "not reached" && to = place "\source.txt") {
+            held.Close()
+            Sleep(2500)             ; the removal tries once a second
+            moment := T_Names(place)
+        }
+        RenameFile(from, to, replace)
+    }
+    try {
+        Eq(T_WriteCopy(programs, me), "0 ", "test setup: the copy")
+        T_File(place "\data\held.log", "held"), held := FileOpen(place "\data\held.log", "r -rwd")
+        T_StartRemoval(programs)
+        Eq(T_WriteCopy(programs, me, Look), "0 ", "answer for the next copy")
+        Eq(moment, "data minimize-to-tray.exe new-pid.txt", "files in the middle of the making, after more tries of the removal")
+        T_Wait(T_RemovalHasEnded, "the removal has not ended")
+        Eq(T_Names(place), "data minimize-to-tray.exe source.txt", "files of the next copy after the end of the removal")
+        Eq(T_IsMine(programs, me), "mine", "the next copy after the end of the removal")
+        Eq(T_Names(programs "\minimize-to-tray-protected"), T_Sid(), "beside it")
+    } finally {
+        if (IsObject(held))
+            held.Close()
+        T_Wait(T_RemovalHasEnded, "test setup: the removal still runs")
+        DirDelete(programs, true)
+    }
+}
+Test_RemovalGoesOnWhenTheNextCopyFails() {
+    ; What was to go goes, with what the making has left, although a file is held for some more seconds.
+    programs := T_Programs("next copy fails"), place := T_Place(programs), me := T_File(programs "\me.exe", "program"), held := ""
+    Refuse(from, to, replace) {
+        if (to = place "\source.txt")
+            throw OSError(32)
+        RenameFile(from, to, replace)
+    }
+    try {
+        Eq(T_WriteCopy(programs, me), "0 ", "test setup: the copy")
+        T_File(place "\data\held.log", "held"), held := FileOpen(place "\data\held.log", "r -rwd")
+        T_StartRemoval(programs)
+        Eq(T_WriteCopy(programs, me, Refuse), "32 source", "answer for the next copy")
+        Sleep(2500)
+        Check(DirExist(place), "test setup: the folder is gone while a file in it is open")
+        held.Close()
+        T_Wait(() => !DirExist(place), "the folder is still there after its last file is free")
+        T_Wait(T_RemovalHasEnded, "test setup: the removal has not ended")
+        Eq(T_Names(programs), "me.exe", "left in the folder above")
+    } finally {
+        if (IsObject(held))
+            held.Close()
+        T_Wait(T_RemovalHasEnded, "test setup: the removal still runs")
+        DirDelete(programs, true)
+    }
+}
+Test_LastChoiceOfSeveralCounts() {
+    ; off: a removal starts. on: the copy is made anew. All of it while the first removal still tries.
+    programs := T_Programs("several choices"), place := T_Place(programs), me := T_File(programs "\me.exe", "program"), held := ""
+    try {
+        for choices in ["off off", "off on", "off on off", "off on off on"] {
+            Eq(T_WriteCopy(programs, me), "0 ", "test setup: the copy, " choices)
+            T_File(place "\data\held.log", "held"), held := FileOpen(place "\data\held.log", "r -rwd")
+            for choice in StrSplit(choices, " ") {
+                if (choice == "off")
+                    T_StartRemoval(programs)
+                else
+                    Eq(T_WriteCopy(programs, me), "0 ", "answer for the next copy, " choices)
+            }
+            held.Close()
+            T_Wait(T_RemovalHasEnded, "a removal has not ended, " choices)
+            Eq(T_IsMine(programs, me) ", " T_Names(place), SubStr(choices, -2) == "on" ? "mine, data minimize-to-tray.exe source.txt" : "not mine, ", "the copy after " choices)
+            Eq(T_Names(programs), SubStr(choices, -2) == "on" ? "me.exe minimize-to-tray-protected" : "me.exe", "the folder above after " choices)
+            try DirDelete(programs "\minimize-to-tray-protected", true)
+        }
+    } finally {
+        if (IsObject(held))
+            held.Close()
+        T_Wait(T_RemovalHasEnded, "test setup: a removal still runs")
+        DirDelete(programs, true)
+    }
+}
+Test_CopyThatIsToGoIsNotMine() {
+    ; Its two files can be read, but not be deleted yet. Whoever turns the setting on now has to make the copy anew.
+    programs := T_Programs("to go"), place := T_Place(programs), me := T_File(programs "\me.exe", "program"), held := []
+    try {
+        Eq(T_WriteCopy(programs, me), "0 ", "test setup: the copy")
+        for name in ["minimize-to-tray.exe", "source.txt"]
+            held.Push(FileOpen(place "\" name, "r -wd"))
+        Eq(T_IsMine(programs, me), "mine", "test setup: the copy while its files are held")
+        Eq(RemoveProtectedCopy(T_Sid(), (*) => programs), 0, "answer of the removal")
+        Eq(T_IsMine(programs, me), "not mine", "the copy while it is to go")
+        Eq(FileExist(place ".leaving") ? T_RightsAt(place ".leaving") : "not there", T_AsWindowsSays("O:" UserSid() "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;OW)"), "owner and list of the file that the removal opens")
+        T_Wait(() => !DirExist(place "\data"), "test setup: the removal does not try")
+        Eq(T_Names(place), "minimize-to-tray.exe source.txt", "test setup: files that are held")
+        for file in held
+            file.Close()
+        T_Wait(() => !DirExist(place), "the folder is still there after its last file is free")
+    } finally {
+        for file in held
+            file.Close()
+        T_Wait(T_RemovalHasEnded, "test setup: the removal still runs")
+        DirDelete(programs, true)
+    }
+}
+Test_SettingThatIsOnAgainStopsTheRemoval() {
+    ; The end of a protected copy reads the setting as off, and somebody turns it on before the removal starts.
+    if (!T_NormalRights())
+        return
+    pair := T_AsProtected("on again"), reads := 0
+    TurnedOn() {
+        if (reads++)
+            RegWrite(1, "REG_DWORD", SettingsKey("app", T_KEY()), "RunAsAdmin")
+        return T_KEY()
+    }
+    try {
+        T_Setting(0), T_File(pair.place ".logon", "")
+        whose.DefineProp("adminRoot", { get: (*) => TurnedOn() })
+        T_Exit("Close")
+        Check(reads > 1, "the setting was read " reads " times")
+        T_Wait(T_RemovalHasEnded, "a removal still runs")
+        Eq(T_Names(pair.place), "data minimize-to-tray.exe source.txt", "files of the copy")
+        Eq(T_Names(pair.programs "\minimize-to-tray-protected"), T_Sid(), "beside it")
+        ; The file of the next logon goes with its task at the two other places, too.
+        whose.DefineProp("adminRoot", { value: T_KEY() })
+        for way in [["a start", () => GoOnHere("run")], ["the setting is turned on in its menu", () => HandleRunAsAdminToggle(1, (*) => 0, true)]] {
+            T_File(pair.place ".logon", "")
+            way[2].Call()
+            Eq(FileExist(pair.place ".logon"), "", "the file of the next logon after " way[1])
+        }
+    } finally {
+        whose.DefineProp("adminRoot", { value: T_KEY() })
+        SetRunAsAdmin(0)
+        T_Wait(T_RemovalHasEnded, "test setup: a removal still runs")
+        try RegDeleteKey(T_KEY())
+    }
+}
+Test_TaskForTheNextLogonNeedsItsFile() {
+    ; The line of the task, with this account's rights. A task of that name is not there, so there is none to delete.
+    programs := T_Programs("next logon"), place := T_Place(programs), me := T_File(programs "\me.exe", "program")
+    action := RemovalTask(T_Sid(), (*) => programs).Actions.Item[1], line := '"' action.Path '" ' action.Arguments
+    try {
+        Eq(T_WriteCopy(programs, me), "0 ", "test setup: the copy")
+        T_File(place ".logon", "")
+        Eq(T_WriteCopy(programs, me), "0 ", "answer for the next copy")
+        RunWait(line, , "Hide")
+        Eq(T_Names(place), "data minimize-to-tray.exe old-pid.exe source.txt", "files of a copy that was made after the task")
+        T_File(place ".logon", "")
+        RunWait(line, , "Hide")
+        Eq(T_Names(programs), "me.exe", "left when nothing was made after the task")
+    } finally {
+        DirDelete(programs, true)
+    }
+}
 Test_ErrorNumberIsNeverZero() {
     for e, code in Map(OSError(5), 5, OSError(0), 1359, OSError(0x80070020), 32, OSError(0x80004005), 1359, Error("no number"), 1359
         , Error("(0x80070002) not there"), 2)
@@ -3989,7 +4155,7 @@ Test_RemovalTaskSaysExactlyThis() {
     Eq(task.Actions.Count, 1, "actions")
     action := task.Actions.Item[1]
     Eq(action.Path, system "\cmd.exe", "program")
-    Eq(action.Arguments, '/d /c rd /s /q "' place '" & if not exist "' place '" (rd "C:\Program Files\minimize-to-tray-protected" & "' system
+    Eq(action.Arguments, '/d /c rd /s /q "' place '" <"' place '.logon" & if not exist "' place '" (del /q "' place '.logon" & rd "C:\Program Files\minimize-to-tray-protected" & "' system
         . '\schtasks.exe" /delete /tn minimize-to-tray-remove-' T_Sid() ' /f)', "arguments")
     Eq((task.Settings.DisallowStartIfOnBatteries ? 1 : 0) " " (task.Settings.StopIfGoingOnBatteries ? 1 : 0), "0 0", "kept from running on battery")
     Eq(T_AsWindowsSays(RemovalTaskRights(T_Sid())), T_AsWindowsSays("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;" T_Sid() ")"), "owner and list")
