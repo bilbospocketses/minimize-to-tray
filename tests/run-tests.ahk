@@ -4419,7 +4419,7 @@ Test_StartEndsOrGoesOnByTheAnswer() {
 T_WindowsText(code) => RegExReplace(OSError(code).Message, "^\(\S+\)\s*|\s+$")
 T_TextAt(info, at) => (place := NumGet(info, at, "Ptr")) ? StrGet(place, "UTF-16") : "none"
 T_Hidden(info) => (NumPut("Int", 0, info, 48), ShellStart(info))        ; the real call, without a window: SW_HIDE
-T_Handle(handle) => ((info) => (NumPut("Ptr", handle, info, 104), 1))   ; Windows says that it has started a program, and gives this handle
+T_Handle(handle) => ((info) => (NumPut("Ptr", handle, info, 104), A_LastError := 1223, 1))      ; Windows says that it has started a program, gives this handle, and leaves the number of a No behind
 T_EventThatIsSet(name) => DllCall("CreateEventW", "Ptr", 0, "Int", 1, "Int", 1, "Str", name, "Ptr")        ; a wait for it ends at once, and it has no exit code
 T_ThisProcess(rights) => DllCall("OpenProcess", "UInt", rights, "Int", 0, "UInt", ProcessExist(), "Ptr")
 T_Waited(command, start, close := Release) {
