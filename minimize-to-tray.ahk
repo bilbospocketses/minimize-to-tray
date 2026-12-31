@@ -62,7 +62,7 @@ global winEventCallback := 0             ; CallbackCreate ptr for OnWinEvent
 global hWinEventHook    := 0             ; SetWinEventHook handle
 
 ; Velopack update awareness (populated by CheckForUpdateAsync via updater-helper.exe)
-global APP_VERSION      := "1.0.42"      ; embedded version, kept in sync with vpk pack --packVersion
+global APP_VERSION      := "1.0.43"      ; embedded version, kept in sync with vpk pack --packVersion
 ; Ahk2Exe: stamp the exe's file + product version from the quoted version on the
 ; line above (A_PriorLine), so it is not the AutoHotkey base stub's own version.
 ; Keep this directive directly under APP_VERSION; build.ps1 checks the result.
@@ -978,8 +978,9 @@ GoOnHere(answer, ask := AskForRights) {
 }
 
 AskPerson(isMine, ask) {
-    ; For the protected copy that is there, or for this program, which makes it: then this copy waits for its end.
-    return isMine ? ask('"' ProtectedProgram() '" /elevating') : ask('"' A_ScriptFullPath '" /elevating ' ProcessExist(), RunWait)
+    ; For the protected copy that is there, or for this program, which makes it: then this copy waits for its end. Only this
+    ; program can have the mark of a download, so only here may Windows show its box about that.
+    return isMine ? ask('"' ProtectedProgram() '" /elevating') : ask('"' A_ScriptFullPath '" /elevating ' ProcessExist(), RunWaitWithBoxes)
 }
 
 WaitingStarter(given := A_Args) {
@@ -1040,6 +1041,53 @@ AskForRights(line, start := Run) {
     low := code & 0xFFFF
     return { done: false, error: (low && code - low == 0x20000000) ? low
         : "the step with administrator rights ended unexpectedly, with the number " Format("0x{:X}", code) "." }
+}
+
+RunWaitWithBoxes(command, folder, start := ShellStart, close := Release) {
+    ; RunWait() for this program's own file, except that Windows may show its boxes. RunWait() itself does not let it, and a file that
+    ; still has the mark of a download is then refused at once: with the number of a No, but nobody was asked.
+    ; command: *verb or none, the program in quotes, its arguments. Returns the exit code. When it throws, Extra has Windows' text and
+    ; A_LastError its number. A program that was started, but whose end or exit code is unknown, is a failure, too, and never a No.
+    if (!RegExMatch(command, '^(?:\*(\S+) )?"([^"]+)"(?: (.+))?$', &part))
+        Fail(87)                    ; ERROR_INVALID_PARAMETER
+    verb := part[1], program := part[2], arguments := part[3]       ; Windows reads them from these variables
+    info := Buffer(112, 0)          ; SHELLEXECUTEINFOW (x64)
+    ; SEE_MASK_NOCLOSEPROCESS and nothing else: SEE_MASK_FLAG_NO_UI forbids the boxes, SEE_MASK_NOZONECHECKS would go around Windows' check.
+    NumPut("UInt", info.Size, "UInt", 0x40, info)
+    NumPut("Ptr", verb == "" ? 0 : StrPtr(verb), "Ptr", StrPtr(program), "Ptr", arguments == "" ? 0 : StrPtr(arguments), "Ptr", StrPtr(folder)
+        , "Int", 1, info, 16)       ; SW_SHOWNORMAL, as Run() does it
+    A_LastError := 0                ; as in AskWindow()
+    if (!start(info))
+        Fail(A_LastError)
+    if (!(handle := NumGet(info, 104, "Ptr")))
+        Fail(0)
+    while ((state := DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt")) == 258)       ; WAIT_TIMEOUT
+        Sleep(10)                   ; meanwhile this copy's window answers, see OnHandOver()
+    known := (state == 0) && DllCall("GetExitCodeProcess", "Ptr", handle, "Int*", &code := 0)
+    failure := known ? 0 : A_LastError
+    close([handle])
+    if (!known)
+        Fail(failure == 1223 ? 0 : failure)
+    return code
+
+    Fail(code) {
+        ; A_LastError comes last: whatever is called before the throw can change it.
+        code := code ? code : 1359              ; ERROR_INTERNAL_ERROR
+        problem := OSError(code, , RegExReplace(OSError(code).Message, "^\(\S+\)\s*|\s+$"))
+        A_LastError := code
+        throw problem
+    }
+}
+
+ShellStart(info, call := DllCall) {
+    ; Windows starts the program, unless its file is clearly not there: about that Windows would show a box of its own, so it is not
+    ; called at all, and the number of the look is that of the failure. Any other answer of the look is left to Windows.
+    ; Returns 0 after a failure, with its number in A_LastError.
+    attributes := DllCall("GetFileAttributesW", "Ptr", NumGet(info, 24, "Ptr"), "UInt")      ; lpFile
+    if (attributes == 0xFFFFFFFF && (A_LastError == 2 || A_LastError == 3))     ; INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        return 0
+    A_LastError := 0                ; the look's number is not that of the start
+    return call("shell32\ShellExecuteExW", "Ptr", info)
 }
 
 MakeAndStart() {

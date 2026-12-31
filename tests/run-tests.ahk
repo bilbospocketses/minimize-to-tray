@@ -204,6 +204,19 @@ T_RunAll() {
         Test_WaitingCopyIsKnownByItsProgram,
         Test_AnswerToTheQuestionForRights,
         Test_StartEndsOrGoesOnByTheAnswer,
+        Test_StartOfTheOwnFileLetsWindowsShowBoxes,
+        Test_ExitCodeOfTheOwnFileIsTheProgramsOwn,
+        Test_MessagesAreAnsweredWhileTheOwnFileRuns,
+        Test_UnknownEndOfTheOwnFileIsAFailure,
+        Test_HandleOfTheOwnFileIsClosedOnce,
+        Test_NumberOfTheFailureIsNotLost,
+        Test_NoAtABoxOfWindowsIsSilent,
+        Test_RefusedStartOfTheOwnFileIsTold,
+        Test_OwnFileThatIsNotThereIsNotStarted,
+        Test_OwnFileInAFolderThatIsNotThereIsNotStarted,
+        Test_AnyOtherLookLeavesTheOwnFileToWindows,
+        Test_OwnFileThatIsNotThereIsTold,
+        Test_OnlyTheOwnFileMayBringBoxesOfWindows,
         Test_FailedStepSaysSoToSomebody,
         Test_FirstLinesUseWindowsOwnValues,
         Test_SourceOfAProtectedCopy,
@@ -2177,7 +2190,7 @@ Test_OnlyAClickPassesTheWordForTheLoginTask() {
     code := FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8")
     StrReplace(code, word, , , &places)
     Eq(places, 0, "places with the word")
-    Check(InStr(T_Source("AskPerson"), "ask('`"' A_ScriptFullPath '`" /elevating ' ProcessExist(), RunWait)"), "test setup: the start as administrator of the app's own accord")
+    Check(InStr(T_Source("AskPerson"), "ask('`"' A_ScriptFullPath '`" /elevating ' ProcessExist(), RunWaitWithBoxes)"), "test setup: the start as administrator of the app's own accord")
 
     Fails(command, *) {
         started := command
@@ -4390,7 +4403,7 @@ Test_StartEndsOrGoesOnByTheAnswer() {
     pair := T_Pair("goes on"), T_Play(pair, "normal")
     line := "", way := "", told := 0
     ask(what, how := "") {
-        line := what, way := (how == RunWait) ? "waits" : "does not wait"
+        line := what, way := (how == "") ? "does not wait" : (how == RunWaitWithBoxes) ? "waits" : "another way"
         return told
     }
     own := '"' A_ScriptFullPath '" /elevating ' ProcessExist(), protected := '"' pair.protected '" /elevating'
@@ -4405,6 +4418,248 @@ Test_StartEndsOrGoesOnByTheAnswer() {
     Eq(T_Ends(() => GoOnHere("no rights", ask), "no end and no going on"), "0x21000000", "a copy without rights that somebody waits for")
     Eq(T_Ends(() => GoOnHere("end", ask), "no end and no going on"), "0x0", "beside another protected copy")
     Eq(T_Ends(() => GoOnHere("run", ask), "no end and no going on"), "goes on", "a copy that runs")
+}
+; Rows for the start of the program's own file, RunWaitWithBoxes(). None of them asks Windows for rights: that call is played, or starts cmd without the verb.
+T_WindowsText(code) => RegExReplace(OSError(code).Message, "^\(\S+\)\s*|\s+$")
+T_TextAt(info, at) => (place := NumGet(info, at, "Ptr")) ? StrGet(place, "UTF-16") : "none"
+T_Hidden(info) => (NumPut("Int", 0, info, 48), ShellStart(info))        ; the real call, without a window: SW_HIDE
+T_Handle(handle) => ((info) => (NumPut("Ptr", handle, info, 104), A_LastError := 1223, 1))      ; Windows says that it has started a program, gives this handle, and leaves the number of a No behind
+T_ThisProcess(rights) => DllCall("OpenProcess", "UInt", rights, "Int", 0, "UInt", ProcessExist(), "Ptr")
+T_EndedWithoutItsCode() {
+    ; A real program that has ended with 7, by a handle that allows a wait and nothing else: Windows does not give its exit code, and says error 5.
+    ; The first handle has every right and is held from the start until the second one is there. The wait for the end has no limit of time: Windows' signal ends it.
+    program := A_ComSpec, arguments := "/c exit 7", folder := A_WinDir, info := Buffer(112, 0), code := 4711
+    NumPut("UInt", info.Size, "UInt", 0x40, info)       ; SEE_MASK_NOCLOSEPROCESS
+    NumPut("Ptr", 0, "Ptr", StrPtr(program), "Ptr", StrPtr(arguments), "Ptr", StrPtr(folder), "Int", 0, info, 16)       ; SW_HIDE
+    started := DllCall("shell32\ShellExecuteExW", "Ptr", info), first := NumGet(info, 104, "Ptr")
+    Check(started && first, "test setup: a program that ends does not start")
+    Eq(DllCall("WaitForSingleObject", "Ptr", first, "UInt", 0xFFFFFFFF, "UInt"), 0, "test setup: the wait for the end of a program")
+    Eq(DllCall("GetExitCodeProcess", "Ptr", first, "Int*", &code) " " code, "1 7", "test setup: the exit code of a program that has ended, by a handle with every right")
+    second := DllCall("OpenProcess", "UInt", 0x100000, "Int", 0, "UInt", DllCall("GetProcessId", "Ptr", first, "UInt"), "Ptr")       ; SYNCHRONIZE
+    DllCall("CloseHandle", "Ptr", first)
+    Check(second, "test setup: a handle that allows a wait and nothing else")
+    refused := DllCall("GetExitCodeProcess", "Ptr", second, "Int*", &code) ? "no error" : A_LastError
+    Eq(refused, 5, "test setup: the exit code of a program that has ended, by that handle")        ; ERROR_ACCESS_DENIED
+    return second
+}
+T_Waited(command, start, close := Release) {
+    ; The exit code, or what AskForRights() reads after a failure: the number and Windows' text.
+    try return "ended with " RunWaitWithBoxes(command, A_WinDir, start, close)
+    catch as e {
+        code := A_LastError
+        return "failed with " code " " e.Extra
+    }
+}
+Test_StartOfTheOwnFileLetsWindowsShowBoxes() {
+    seen := "", size := 0, flags := 0, rest := 0
+    look(info) {
+        size := info.Size " " NumGet(info, 0, "UInt"), flags := Format("0x{:X}", NumGet(info, 4, "UInt")), rest := NumGet(info, 52, "UInt")
+        for at in [8, 56, 64, 72, 80, 88, 96, 104]      ; hwnd, hInstApp, lpIDList, lpClass, hkeyClass, dwHotKey, hIcon, hProcess
+            rest := rest || NumGet(info, at, "Ptr")
+        seen := T_TextAt(info, 16) "|" T_TextAt(info, 24) "|" T_TextAt(info, 32) "|" T_TextAt(info, 40) "|" NumGet(info, 48, "Int")
+        A_LastError := 1223
+        return 0
+    }
+    for row in [['*RunAs "C:\a folder\a.exe" /elevating 7', "RunAs|C:\a folder\a.exe|/elevating 7|" A_WinDir "|1"]
+        , ['*RunAs "C:\a.exe"', "RunAs|C:\a.exe|none|" A_WinDir "|1"], ['"C:\a.exe" "b c" d', 'none|C:\a.exe|"b c" d|' A_WinDir "|1"]] {
+        seen := "", T_Waited(row[1], look)
+        Eq(seen, row[2], "verb, program, arguments, folder and SW_SHOWNORMAL for " row[1])
+        Eq(size, "112 112", "size of the structure, and what it says itself")
+        Eq(flags, "0x40", "flags: 0x400 would forbid Windows' boxes, 0x800000 would go around its check of a downloaded file")
+        Eq(rest, 0, "every other field")
+    }
+    seen := "", said := T_Waited("C:\a.exe", look)
+    Eq(seen "|" said, "|failed with 87 " T_WindowsText(87), "a program without quotes starts nothing")
+}
+Test_ExitCodeOfTheOwnFileIsTheProgramsOwn() {
+    ; A real program by Windows' real call. 259 is also the number for "still running", and 1223 that of a No.
+    for code in [0, 5, 259, 1223, 0x20000005, 0x21000000, -1073741819]
+        Eq(T_Waited('"' A_ComSpec '" /c exit ' code, T_Hidden), "ended with " code, "cmd that ends with " code)
+}
+Test_MessagesAreAnsweredWhileTheOwnFileRuns() {
+    ; The other program ends only once a function of this script has run for one of its messages; without that it gives up and ends with 9.
+    ; What comes in the first half second does not count: that can still be before the wait.
+    answered := T_SANDBOX "\answered", child := T_SANDBOX "\asks.ahk", message := MessageNumber("Test.v1"), since := 0, pid := 0
+    T_File(child, "#NoTrayIcon`nLoop 400 {`n    if FileExist(A_Args[1])`n        ExitApp(7)`n    DllCall('PostMessageW', 'Ptr', Integer(A_Args[2]), 'UInt', Integer(A_Args[3]), 'Ptr', 0, 'Ptr', 0)`n    Sleep(50)`n}`nExitApp(9)`n")
+    starts(info) {
+        Run(Format('"{1}" "{2}" "{3}" {4} {5}', A_AhkPath, child, answered, A_ScriptHwnd, message), , , &made)
+        pid := made, T_Pids.Push(pid)
+        NumPut("Ptr", DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", pid, "Ptr"), info, 104)      ; SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION
+        since := A_TickCount
+        return 1
+    }
+    answer(*) {
+        if (since && A_TickCount - since > 500 && !FileExist(answered))
+            FileAppend("", answered)
+        return 0
+    }
+    OnMessage(message, answer)
+    try said := T_Waited('"C:\a.exe"', starts)
+    finally
+        OnMessage(message, answer, 0)
+    Eq(said, "ended with 7", "the program that waits for an answer to its messages")
+    T_EndCopy({ pid: pid })
+}
+Test_UnknownEndOfTheOwnFileIsAFailure() {
+    ; Never an exit code, 0 least of all: that would read as done.
+    Eq(T_Waited('"C:\a.exe"', T_Handle(0)), "failed with 1359 " T_WindowsText(1359), "Windows gives no handle")
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_ThisProcess(0x1000))), "failed with 5 " T_WindowsText(5), "a handle that allows no wait")       ; PROCESS_QUERY_LIMITED_INFORMATION
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EndedWithoutItsCode())), "failed with 5 " T_WindowsText(5), "a handle that does not give the exit code")
+}
+Test_HandleOfTheOwnFileIsClosedOnce() {
+    closed := ""
+    close(held) {
+        for one in held
+            closed .= one " "
+        Release(held)
+    }
+    handle := 0
+    keeps(info) {
+        done := T_Hidden(info), handle := NumGet(info, 104, "Ptr")
+        return done
+    }
+    Eq(T_Waited('"' A_ComSpec '" /c exit 3', keeps, close), "ended with 3", "test setup: a program that ends")
+    Eq(closed, handle " ", "closed after an exit code")
+    for what, given in Map("a failed wait", T_ThisProcess(0x1000), "no exit code", T_EndedWithoutItsCode()) {
+        Check(given, "test setup: a handle for " what)
+        closed := "", said := T_Waited('"C:\a.exe"', T_Handle(given), close)
+        Eq(said, "failed with 5 " T_WindowsText(5), "test setup: " what)
+        Eq(closed, given " ", "closed after " what)
+    }
+    closed := "", T_Waited('"C:\a.exe"', T_Handle(0), close), T_Waited('"C:\a.exe"', (*) => 0, close)
+    Eq(closed, "", "closed when there is no handle")
+    ; Without a function of the row's, after a failure: an event with a name is gone once its last handle is closed. This handle allows no wait.
+    name := "mtt-test-gone-" ProcessExist()
+    given := DllCall("CreateEventExW", "Ptr", 0, "Str", name, "UInt", 0, "UInt", 2, "Ptr")       ; EVENT_MODIFY_STATE, without SYNCHRONIZE
+    there := DllCall("OpenEventW", "UInt", 0x100000, "Int", 0, "Str", name, "Ptr")
+    Check(given && there, "test setup: an event that is found by its name")
+    DllCall("CloseHandle", "Ptr", there)
+    Eq(T_Waited('"C:\a.exe"', T_Handle(given)), "failed with 5 " T_WindowsText(5), "test setup: an event that allows no wait")
+    Eq(DllCall("OpenEventW", "UInt", 0x100000, "Int", 0, "Str", name, "Ptr"), 0, "the handle is still open")
+}
+Test_NumberOfTheFailureIsNotLost() {
+    ; The clean-up leaves the number of a No behind, and a call of Windows before the start has left it, too.
+    close(held) => (Release(held), A_LastError := 1223)
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_ThisProcess(0x1000)), close), "failed with 5 " T_WindowsText(5), "a failed wait")
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EndedWithoutItsCode()), close), "failed with 5 " T_WindowsText(5), "no exit code")
+    for code, wanted in Map(5, 5, 1223, 1223, 0, 1359) {
+        given := code
+        Eq(T_Waited('"C:\a.exe"', (*) => (A_LastError := given, 0)), "failed with " wanted " " T_WindowsText(wanted), "Windows starts nothing and says " code)
+    }
+    A_LastError := 1223
+    Eq(T_Waited('"C:\a.exe"', (*) => 0), "failed with 1359 " T_WindowsText(1359), "Windows starts nothing and says no number")
+}
+T_AskedForOwnFile(code) {
+    ; The ask of TurnOn() and GoOnHere() with a start that Windows refuses with this number. Another way to start is not taken: it could open Windows' question.
+    refuses(*) => (A_LastError := code, 0)
+    return (line, how := "") => (how == RunWaitWithBoxes) ? AskForRights(line, (command, folder) => RunWaitWithBoxes(command, folder, refuses)) : { done: false, error: "another way to start" }
+}
+T_OwnFileIsRefused(code) => T_AfterAsking(T_AskedForOwnFile(code))
+T_AfterAsking(ask) {
+    ; What the person gets in both places: the setting, the log, message boxes; what a start goes on with.
+    global runAsAdminState
+    said := "", was := whose.Clone(), whose.sid := UserSid()
+    try {
+        runAsAdminState := 1
+        box := T_Said(() => said := T_DiagLog(() => TurnOn(was, ask)))
+        setting := runAsAdminState
+    } finally {
+        runAsAdminState := 0
+        UpdateRunAsAdminUI()
+    }
+    whose.say := 0, whose.error := 0
+    end := T_Ends(() => GoOnHere("ask for own", ask), "no end and no going on")
+    return { setting: setting, log: said, box: box, start: end ", " whose.say " " whose.error }
+}
+Test_NoAtABoxOfWindowsIsSilent() {
+    ; "Don't run" at its warning about a downloaded file and a No to its question for rights have the same number.
+    got := T_OwnFileIsRefused(1223)
+    Eq(got.setting " '" got.log "' '" got.box "'", "0 '' ''", "setting, log and message box after the switch")
+    Eq(got.start, "goes on, 0 0", "a start with the setting on, and its message")
+}
+Test_RefusedStartOfTheOwnFileIsTold() {
+    ; Also when Windows has shown a box of its own first: it does not say whether it did.
+    got := T_OwnFileIsRefused(5)
+    Eq(got.setting " " T_Told(got.log), "0 Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again.", "setting and notification after the switch")
+    Check(InStr(got.log, "ADMIN could not restart as administrator: error 5, " T_WindowsText(5) "`n"), "the log after the switch: <" got.log ">")
+    Eq(got.box, "", "message box after the switch")
+    Eq(got.start, "goes on, 1 5", "a start with the setting on, and its message")
+}
+; Rows for the look at the program's file, ShellStart(). Windows' own start is played in all of them: for a file that is not there it would show a box, and the suite would stand still.
+T_LookAt(path) => (DllCall("GetFileAttributesW", "Str", path, "UInt") == 0xFFFFFFFF) ? A_LastError : 0        ; Windows' number, or 0 for a file that is there
+T_PlayedCall(calls, code := "") {
+    ; Stands for DllCall() in ShellStart(): notes what is called, for which program, and starts nothing. code: the number that Windows leaves behind, or "" for none.
+    play(what, kind, info) {
+        calls.Push(what " " T_TextAt(info, 24))
+        if (code != "")
+            A_LastError := code
+        return 0
+    }
+    return play
+}
+T_PlayedStart(program, calls, code := "") => T_Waited('"' program '"', (info) => ShellStart(info, T_PlayedCall(calls, code)))
+Test_OwnFileThatIsNotThereIsNotStarted() {
+    calls := [], missing := T_Programs("no program") "\a.exe"
+    Eq(T_LookAt(missing), 2, "test setup: Windows' number for a file that is not there")
+    Eq(T_PlayedStart(missing, calls, 1223), "failed with 2 " T_WindowsText(2), "a file that is not there")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
+}
+Test_OwnFileInAFolderThatIsNotThereIsNotStarted() {
+    calls := [], missing := T_SANDBOX "\no folder for a program\a.exe"
+    Eq(T_LookAt(missing), 3, "test setup: Windows' number for a folder that is not there")
+    Eq(T_PlayedStart(missing, calls, 1223), "failed with 3 " T_WindowsText(3), "a file in a folder that is not there")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
+}
+Test_AnyOtherLookLeavesTheOwnFileToWindows() {
+    ; What is said then is what the start says. When that says no number, the look's own is not taken for it.
+    there := T_File(T_Programs("a program") "\a.exe", "x"), noName := T_SANDBOX "\a|b.exe"
+    Eq(T_LookAt(there), 0, "test setup: a file that is there")
+    Eq(T_LookAt(noName), 123, "test setup: Windows' number for a name that no file can have")       ; ERROR_INVALID_NAME
+    for path in [there, noName] {
+        for code, wanted in Map(5, 5, "", 1359) {
+            calls := []
+            Eq(T_PlayedStart(path, calls, code), "failed with " wanted " " T_WindowsText(wanted), "the start of " path " says '" code "'")
+            Eq(calls.Length, 1, "how often Windows is asked to start " path)
+            Eq(calls.Length ? calls[1] : "", "shell32\ShellExecuteExW " path, "what is called, and for which program")
+        }
+    }
+}
+Test_OwnFileThatIsNotThereIsTold() {
+    ; Its file was renamed or deleted while the app runs.
+    calls := [], missing := T_Programs("no program to tell of") "\a.exe"
+    starts(info) => ShellStart(info, T_PlayedCall(calls, 1223))
+    ask(line, how := "") {
+        if (how != RunWaitWithBoxes)
+            return { done: false, error: "another way to start" }
+        return AskForRights(StrReplace(line, A_ScriptFullPath, missing), (command, folder) => RunWaitWithBoxes(command, folder, starts))
+    }
+    got := T_AfterAsking(ask)
+    Eq(got.setting " " T_Told(got.log), "0 Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again.", "setting and notification after the switch")
+    StrReplace(got.log, "TOLD ", , true, &notices)
+    Eq(notices, 1, "notifications after the switch")
+    Check(InStr(got.log, "ADMIN could not restart as administrator: error 2, " T_WindowsText(2) "`n"), "the log after the switch: <" got.log ">")
+    Eq(got.box, "", "message box after the switch")
+    Eq(got.start, "goes on, 1 2", "a start with the setting on, and its message")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
+}
+Test_OnlyTheOwnFileMayBringBoxesOfWindows() {
+    ; The protected copy never has the mark, and a box could hold up the uninstall, which has 60 s.
+    ways := ""
+    ask(line, how := "") {
+        ways .= (how == "") ? "no wait" : (how == RunWaitWithBoxes) ? "with boxes" : "another way"
+        ways .= ", " line "|"
+    }
+    pair := T_Pair("boxes"), T_Play(pair, "normal")
+    AskPerson(false, ask), AskPerson(true, ask)
+    Eq(ways, 'with boxes, "' A_ScriptFullPath '" /elevating ' ProcessExist() '|no wait, "' pair.protected '" /elevating|', "who is started how")
+    places := ""
+    Loop Parse FileRead(A_ScriptDir "\..\minimize-to-tray.ahk", "UTF-8"), "`n", "`r" {
+        line := RegExReplace(A_LoopField, "(^|\s);.*$")
+        for name in ["RunWaitWithBoxes", "ShellStart", "ShellExecute"]
+            if (InStr(line, name))
+                places .= name "|"
+    }
+    Eq(places, "RunWaitWithBoxes|RunWaitWithBoxes|ShellStart|ShellStart|ShellExecute|", "AskPerson(), the function itself with its call of Windows, and nowhere else")
 }
 Test_FailedStepSaysSoToSomebody() {
     ; To the copy that waits by the exit code, else to the person as well. This process has normal rights, so the protected copy cannot be made.

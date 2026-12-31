@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.43] - 2026-12-30
+
+### Fixed
+- **Turning on *Run as Administrator* no longer fails without a word in a portable copy that Windows still marks as downloaded.** Windows refused the start, and the setting went off again. When such a copy was started with the setting already on, it ran with normal rights and did not say so. Now Windows shows its warning about downloaded programs. When you choose **More info** and **Run anyway**, it asks for your permission as usual. A No still brings no message.
+
 ## [1.0.42] - 2026-12-29
 
 ### Removed
