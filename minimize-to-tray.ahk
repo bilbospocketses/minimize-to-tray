@@ -1079,7 +1079,16 @@ RunWaitWithBoxes(command, folder, start := ShellStart, close := Release) {
     }
 }
 
-ShellStart(info) => DllCall("shell32\ShellExecuteExW", "Ptr", info)
+ShellStart(info, call := DllCall) {
+    ; Windows starts the program, unless its file is clearly not there: about that Windows would show a box of its own, so it is not
+    ; called at all, and the number of the look is that of the failure. Any other answer of the look is left to Windows.
+    ; Returns 0 after a failure, with its number in A_LastError.
+    attributes := DllCall("GetFileAttributesW", "Ptr", NumGet(info, 24, "Ptr"), "UInt")      ; lpFile
+    if (attributes == 0xFFFFFFFF && (A_LastError == 2 || A_LastError == 3))     ; INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        return 0
+    A_LastError := 0                ; the look's number is not that of the start
+    return call("shell32\ShellExecuteExW", "Ptr", info)
+}
 
 MakeAndStart() {
     ; An elevated copy with the setting on makes the protected copy and starts it. Returns 0, or the error.

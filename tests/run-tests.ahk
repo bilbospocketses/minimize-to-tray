@@ -212,6 +212,10 @@ T_RunAll() {
         Test_NumberOfTheFailureIsNotLost,
         Test_NoAtABoxOfWindowsIsSilent,
         Test_RefusedStartOfTheOwnFileIsTold,
+        Test_OwnFileThatIsNotThereIsNotStarted,
+        Test_OwnFileInAFolderThatIsNotThereIsNotStarted,
+        Test_AnyOtherLookLeavesTheOwnFileToWindows,
+        Test_OwnFileThatIsNotThereIsTold,
         Test_OnlyTheOwnFileMayBringBoxesOfWindows,
         Test_FailedStepSaysSoToSomebody,
         Test_FirstLinesUseWindowsOwnValues,
@@ -4529,10 +4533,11 @@ T_AskedForOwnFile(code) {
     refuses(*) => (A_LastError := code, 0)
     return (line, how := "") => (how == RunWaitWithBoxes) ? AskForRights(line, (command, folder) => RunWaitWithBoxes(command, folder, refuses)) : { done: false, error: "another way to start" }
 }
-T_OwnFileIsRefused(code) {
+T_OwnFileIsRefused(code) => T_AfterAsking(T_AskedForOwnFile(code))
+T_AfterAsking(ask) {
     ; What the person gets in both places: the setting, the log, message boxes; what a start goes on with.
     global runAsAdminState
-    said := "", ask := T_AskedForOwnFile(code), was := whose.Clone(), whose.sid := UserSid()
+    said := "", was := whose.Clone(), whose.sid := UserSid()
     try {
         runAsAdminState := 1
         box := T_Said(() => said := T_DiagLog(() => TurnOn(was, ask)))
@@ -4558,6 +4563,63 @@ Test_RefusedStartOfTheOwnFileIsTold() {
     Check(InStr(got.log, "ADMIN could not restart as administrator: error 5, " T_WindowsText(5) "`n"), "the log after the switch: <" got.log ">")
     Eq(got.box, "", "message box after the switch")
     Eq(got.start, "goes on, 1 5", "a start with the setting on, and its message")
+}
+; Rows for the look at the program's file, ShellStart(). Windows' own start is played in all of them: for a file that is not there it would show a box, and the suite would stand still.
+T_LookAt(path) => (DllCall("GetFileAttributesW", "Str", path, "UInt") == 0xFFFFFFFF) ? A_LastError : 0        ; Windows' number, or 0 for a file that is there
+T_PlayedCall(calls, code := "") {
+    ; Stands for DllCall() in ShellStart(): notes what is called, for which program, and starts nothing. code: the number that Windows leaves behind, or "" for none.
+    play(what, kind, info) {
+        calls.Push(what " " T_TextAt(info, 24))
+        if (code != "")
+            A_LastError := code
+        return 0
+    }
+    return play
+}
+T_PlayedStart(program, calls, code := "") => T_Waited('"' program '"', (info) => ShellStart(info, T_PlayedCall(calls, code)))
+Test_OwnFileThatIsNotThereIsNotStarted() {
+    calls := [], missing := T_Programs("no program") "\a.exe"
+    Eq(T_LookAt(missing), 2, "test setup: Windows' number for a file that is not there")
+    Eq(T_PlayedStart(missing, calls, 1223), "failed with 2 " T_WindowsText(2), "a file that is not there")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
+}
+Test_OwnFileInAFolderThatIsNotThereIsNotStarted() {
+    calls := [], missing := T_SANDBOX "\no folder for a program\a.exe"
+    Eq(T_LookAt(missing), 3, "test setup: Windows' number for a folder that is not there")
+    Eq(T_PlayedStart(missing, calls, 1223), "failed with 3 " T_WindowsText(3), "a file in a folder that is not there")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
+}
+Test_AnyOtherLookLeavesTheOwnFileToWindows() {
+    ; What is said then is what the start says. When that says no number, the look's own is not taken for it.
+    there := T_File(T_Programs("a program") "\a.exe", "x"), noName := T_SANDBOX "\a|b.exe"
+    Eq(T_LookAt(there), 0, "test setup: a file that is there")
+    Eq(T_LookAt(noName), 123, "test setup: Windows' number for a name that no file can have")       ; ERROR_INVALID_NAME
+    for path in [there, noName] {
+        for code, wanted in Map(5, 5, "", 1359) {
+            calls := []
+            Eq(T_PlayedStart(path, calls, code), "failed with " wanted " " T_WindowsText(wanted), "the start of " path " says '" code "'")
+            Eq(calls.Length, 1, "how often Windows is asked to start " path)
+            Eq(calls.Length ? calls[1] : "", "shell32\ShellExecuteExW " path, "what is called, and for which program")
+        }
+    }
+}
+Test_OwnFileThatIsNotThereIsTold() {
+    ; Its file was renamed or deleted while the app runs.
+    calls := [], missing := T_Programs("no program to tell of") "\a.exe"
+    starts(info) => ShellStart(info, T_PlayedCall(calls, 1223))
+    ask(line, how := "") {
+        if (how != RunWaitWithBoxes)
+            return { done: false, error: "another way to start" }
+        return AskForRights(StrReplace(line, A_ScriptFullPath, missing), (command, folder) => RunWaitWithBoxes(command, folder, starts))
+    }
+    got := T_AfterAsking(ask)
+    Eq(got.setting " " T_Told(got.log), "0 Run as Administrator could not be turned on, because minimize-to-tray could not restart as administrator. It is still off. Please try again.", "setting and notification after the switch")
+    StrReplace(got.log, "TOLD ", , true, &notices)
+    Eq(notices, 1, "notifications after the switch")
+    Check(InStr(got.log, "ADMIN could not restart as administrator: error 2, " T_WindowsText(2) "`n"), "the log after the switch: <" got.log ">")
+    Eq(got.box, "", "message box after the switch")
+    Eq(got.start, "goes on, 1 2", "a start with the setting on, and its message")
+    Eq(calls.Length, 0, "how often Windows is asked to start it")
 }
 Test_OnlyTheOwnFileMayBringBoxesOfWindows() {
     ; The protected copy never has the mark, and a box could hold up the uninstall, which has 60 s.
