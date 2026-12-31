@@ -4424,8 +4424,24 @@ T_WindowsText(code) => RegExReplace(OSError(code).Message, "^\(\S+\)\s*|\s+$")
 T_TextAt(info, at) => (place := NumGet(info, at, "Ptr")) ? StrGet(place, "UTF-16") : "none"
 T_Hidden(info) => (NumPut("Int", 0, info, 48), ShellStart(info))        ; the real call, without a window: SW_HIDE
 T_Handle(handle) => ((info) => (NumPut("Ptr", handle, info, 104), A_LastError := 1223, 1))      ; Windows says that it has started a program, gives this handle, and leaves the number of a No behind
-T_EventThatIsSet(name) => DllCall("CreateEventW", "Ptr", 0, "Int", 1, "Int", 1, "Str", name, "Ptr")        ; a wait for it ends at once, and it has no exit code
 T_ThisProcess(rights) => DllCall("OpenProcess", "UInt", rights, "Int", 0, "UInt", ProcessExist(), "Ptr")
+T_EndedWithoutItsCode() {
+    ; A real program that has ended with 7, by a handle that allows a wait and nothing else: Windows does not give its exit code, and says error 5.
+    ; The first handle has every right and is held from the start until the second one is there. The wait for the end has no limit of time: Windows' signal ends it.
+    program := A_ComSpec, arguments := "/c exit 7", folder := A_WinDir, info := Buffer(112, 0), code := 4711
+    NumPut("UInt", info.Size, "UInt", 0x40, info)       ; SEE_MASK_NOCLOSEPROCESS
+    NumPut("Ptr", 0, "Ptr", StrPtr(program), "Ptr", StrPtr(arguments), "Ptr", StrPtr(folder), "Int", 0, info, 16)       ; SW_HIDE
+    started := DllCall("shell32\ShellExecuteExW", "Ptr", info), first := NumGet(info, 104, "Ptr")
+    Check(started && first, "test setup: a program that ends does not start")
+    Eq(DllCall("WaitForSingleObject", "Ptr", first, "UInt", 0xFFFFFFFF, "UInt"), 0, "test setup: the wait for the end of a program")
+    Eq(DllCall("GetExitCodeProcess", "Ptr", first, "Int*", &code) " " code, "1 7", "test setup: the exit code of a program that has ended, by a handle with every right")
+    second := DllCall("OpenProcess", "UInt", 0x100000, "Int", 0, "UInt", DllCall("GetProcessId", "Ptr", first, "UInt"), "Ptr")       ; SYNCHRONIZE
+    DllCall("CloseHandle", "Ptr", first)
+    Check(second, "test setup: a handle that allows a wait and nothing else")
+    refused := DllCall("GetExitCodeProcess", "Ptr", second, "Int*", &code) ? "no error" : A_LastError
+    Eq(refused, 5, "test setup: the exit code of a program that has ended, by that handle")        ; ERROR_ACCESS_DENIED
+    return second
+}
 T_Waited(command, start, close := Release) {
     ; The exit code, or what AskForRights() reads after a failure: the number and Windows' text.
     try return "ended with " RunWaitWithBoxes(command, A_WinDir, start, close)
@@ -4488,7 +4504,7 @@ Test_UnknownEndOfTheOwnFileIsAFailure() {
     ; Never an exit code, 0 least of all: that would read as done.
     Eq(T_Waited('"C:\a.exe"', T_Handle(0)), "failed with 1359 " T_WindowsText(1359), "Windows gives no handle")
     Eq(T_Waited('"C:\a.exe"', T_Handle(T_ThisProcess(0x1000))), "failed with 5 " T_WindowsText(5), "a handle that allows no wait")       ; PROCESS_QUERY_LIMITED_INFORMATION
-    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EventThatIsSet("mtt-test-no-code-" ProcessExist()))), "failed with 6 " T_WindowsText(6), "a handle that has no exit code")      ; ERROR_INVALID_HANDLE
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EndedWithoutItsCode())), "failed with 5 " T_WindowsText(5), "a handle that does not give the exit code")
 }
 Test_HandleOfTheOwnFileIsClosedOnce() {
     closed := ""
@@ -4504,23 +4520,28 @@ Test_HandleOfTheOwnFileIsClosedOnce() {
     }
     Eq(T_Waited('"' A_ComSpec '" /c exit 3', keeps, close), "ended with 3", "test setup: a program that ends")
     Eq(closed, handle " ", "closed after an exit code")
-    for what, given in Map("a failed wait", T_ThisProcess(0x1000), "no exit code", T_EventThatIsSet("mtt-test-closed-" ProcessExist())) {
+    for what, given in Map("a failed wait", T_ThisProcess(0x1000), "no exit code", T_EndedWithoutItsCode()) {
         Check(given, "test setup: a handle for " what)
-        closed := "", T_Waited('"C:\a.exe"', T_Handle(given), close)
+        closed := "", said := T_Waited('"C:\a.exe"', T_Handle(given), close)
+        Eq(said, "failed with 5 " T_WindowsText(5), "test setup: " what)
         Eq(closed, given " ", "closed after " what)
     }
     closed := "", T_Waited('"C:\a.exe"', T_Handle(0), close), T_Waited('"C:\a.exe"', (*) => 0, close)
     Eq(closed, "", "closed when there is no handle")
-    ; Without a function of the row's: a thing with a name is gone once its last handle is closed.
+    ; Without a function of the row's, after a failure: an event with a name is gone once its last handle is closed. This handle allows no wait.
     name := "mtt-test-gone-" ProcessExist()
-    T_Waited('"C:\a.exe"', T_Handle(T_EventThatIsSet(name)))
+    given := DllCall("CreateEventExW", "Ptr", 0, "Str", name, "UInt", 0, "UInt", 2, "Ptr")       ; EVENT_MODIFY_STATE, without SYNCHRONIZE
+    there := DllCall("OpenEventW", "UInt", 0x100000, "Int", 0, "Str", name, "Ptr")
+    Check(given && there, "test setup: an event that is found by its name")
+    DllCall("CloseHandle", "Ptr", there)
+    Eq(T_Waited('"C:\a.exe"', T_Handle(given)), "failed with 5 " T_WindowsText(5), "test setup: an event that allows no wait")
     Eq(DllCall("OpenEventW", "UInt", 0x100000, "Int", 0, "Str", name, "Ptr"), 0, "the handle is still open")
 }
 Test_NumberOfTheFailureIsNotLost() {
     ; The clean-up leaves the number of a No behind, and a call of Windows before the start has left it, too.
     close(held) => (Release(held), A_LastError := 1223)
     Eq(T_Waited('"C:\a.exe"', T_Handle(T_ThisProcess(0x1000)), close), "failed with 5 " T_WindowsText(5), "a failed wait")
-    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EventThatIsSet("mtt-test-number-" ProcessExist())), close), "failed with 6 " T_WindowsText(6), "no exit code")
+    Eq(T_Waited('"C:\a.exe"', T_Handle(T_EndedWithoutItsCode()), close), "failed with 5 " T_WindowsText(5), "no exit code")
     for code, wanted in Map(5, 5, 1223, 1223, 0, 1359) {
         given := code
         Eq(T_Waited('"C:\a.exe"', (*) => (A_LastError := given, 0)), "failed with " wanted " " T_WindowsText(wanted), "Windows starts nothing and says " code)
